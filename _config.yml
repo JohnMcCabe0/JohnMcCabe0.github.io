@@ -1,6 +1,13 @@
 title: Random John Stuff
 description: Dangerous to let me have a website..
-theme: jekyll-theme-time-machine
+
+remote_theme: "mmistakes/minimal-mistakes"
+minimal_mistakes_skin: "dark" # Options: default, air, aqua, contrast, dark, dirt, neon, mint, plum, sunrise
+
+plugins:
+  - jekyll-include-cache
+  - jekyll-feed
+  - jekyll-seo-tag
 
 header_pages:
   - vba-notes.md
