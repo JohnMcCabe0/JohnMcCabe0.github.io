@@ -9,5 +9,6 @@ A collection of useful Excel VBA snippets, patterns, and notes.
 * Always put `Option Explicit` at the top of every module to catch typos in variable names.
 * Turn off screen updating and automatic calculation during heavy loops to speed up macros.
 
-## 
-[Creating emails with vba](email-macro)
+## Macros
+* [Creating emails with VBA](email-macro.md) – Drafts Outlook emails with attachments from a spreadsheet row range.
+
