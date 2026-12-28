@@ -1,2 +1,1 @@
-# .github.io
-Web Page
+# My Notes
