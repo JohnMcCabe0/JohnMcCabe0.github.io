@@ -6,7 +6,7 @@ excerpt: "Excel & Outlook automation snippets, setup patterns, and working macro
 feature_row:
   - title: "Email Macro"
     excerpt: "Loops through a spreadsheet row range and drafts Outlook emails with attachments."
-    url: "/2026/12/28/email-macro"
+    url: "/vba/2026/12/28/email-macro"
     btn_label: "View Macro"
     btn_class: "btn--primary"
   - title: "Setup Checklist"
