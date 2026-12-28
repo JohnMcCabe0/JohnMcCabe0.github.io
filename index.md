@@ -23,7 +23,7 @@ feature_row:
     btn_class: "btn--primary"
   - title: "Email Macro"
     excerpt: "Drafts Outlook emails with attachments automatically from a spreadsheet row range."
-    url: "/2026/12/28/email-macro/"
+    url: "/2026/12/28/email-macro"
     btn_label: "View Code"
     btn_class: "btn--info"
 ---
