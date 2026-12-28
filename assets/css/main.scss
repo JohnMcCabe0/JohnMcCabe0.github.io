@@ -4,11 +4,12 @@
 @import "minimal-mistakes/skins/{{ site.minimal_mistakes_skin | default: 'default' }}";
 @import "minimal-mistakes";
 
-/* Make long code lines scroll horizontally instead of cutting off */
+/* Prevent code blocks from cutting off */
 div.highlighter-rouge,
 figure.highlight,
-pre {
+.highlight pre,
+.highlight code {
+  white-space: pre-wrap !important;
+  word-wrap: break-word !important;
   overflow-x: auto !important;
-  white-space: pre !important;
-  word-wrap: normal !important;
 }
