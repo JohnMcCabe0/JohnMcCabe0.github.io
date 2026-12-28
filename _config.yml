@@ -1,6 +1,7 @@
 title: John's Site
-description: Thoughts, concepts, and experiments.
+description: Dangerous to let me have a website..
 theme: minima
 
 header_pages:
-  - first-note.md
+  - vba-notes.md
+  - Football-GAme.html
