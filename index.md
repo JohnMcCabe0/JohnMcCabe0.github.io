@@ -13,7 +13,7 @@ actions:
 feature_row:
   - title: "Football Game"
     excerpt: "A standalone HTML5 football game you can play straight in the browser."
-    url: "/Football-Game.html"
+    url: "/Football Game/Football-Game.html"
     btn_label: "Play Now"
     btn_class: "btn--primary"
   - title: "VBA Notes"
@@ -23,7 +23,7 @@ feature_row:
     btn_class: "btn--primary"
   - title: "Email Macro"
     excerpt: "Drafts Outlook emails with attachments automatically from a spreadsheet row range."
-    url: "/2026/12/28/email-macro"
+    url: "/vba/2026/12/28/email-macro"
     btn_label: "View Code"
     btn_class: "btn--info"
 ---
