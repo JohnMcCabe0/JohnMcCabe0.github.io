@@ -4,15 +4,24 @@
 @import "minimal-mistakes/skins/{{ site.minimal_mistakes_skin | default: 'default' }}";
 @import "minimal-mistakes";
 
-/* Force code to wrap and completely remove the horizontal scrollbar */
+/* Give the post and code blocks full width so lines stay on one row */
+@media (min-width: 64em) {
+  .wide .page {
+    padding-right: 0 !important;
+  }
+}
+
+.page__content {
+  width: 100% !important;
+  max-width: 100% !important;
+}
+
 div.highlighter-rouge,
 figure.highlight,
 .highlight pre,
-.highlight code,
-pre,
-code {
-  white-space: pre-wrap !important;
-  word-wrap: break-word !important;
-  word-break: break-word !important;
-  overflow-x: hidden !important;
+.highlight code {
+  white-space: pre !important;
+  word-wrap: normal !important;
+  overflow-x: auto !important;
+  width: 100% !important;
 }
