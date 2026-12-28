@@ -4,7 +4,7 @@ title: Email Macro
 ---
 
 
-[← Back to VBA Notes](vba-notes.md)
+[← Back to VBA Notes](/vba-notes)
 
 Sends multiple Outlook emails with attachments from the **`Mail and Macro`** sheet by looping through rows 2 to 8, then switches back to **`Update as needed`**.
 
