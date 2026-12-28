@@ -1,2 +1,6 @@
-title: My Notes
+title: John's Site
+description: Thoughts, concepts, and experiments.
 theme: minima
+
+header_pages:
+  - first-note.md
