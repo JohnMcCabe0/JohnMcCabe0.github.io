@@ -1,0 +1,14 @@
+---
+---
+
+@import "minimal-mistakes/skins/{{ site.minimal_mistakes_skin | default: 'default' }}";
+@import "minimal-mistakes";
+
+/* Make long code lines scroll horizontally instead of cutting off */
+div.highlighter-rouge,
+figure.highlight,
+pre {
+  overflow-x: auto !important;
+  white-space: pre !important;
+  word-wrap: normal !important;
+}
