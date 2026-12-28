@@ -24,10 +24,10 @@ Sends multiple Outlook emails with attachments from the **`Mail and Macro`** she
 
 ```vba
 Sub SendEmailsOtherSheet()
-    ' Select Correct Sheet
+    ' Select Correct Sheet - make sure your sheet looks like this!
     Sheets("Mail and Macro").Select
     
-    ' Create Outlook instance
+    ' Create Outlook instance, important for the email part
     Set objOutlook = CreateObject("Outlook.Application")
     
     ' Loop through each row
