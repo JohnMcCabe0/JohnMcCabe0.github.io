@@ -1,7 +1,8 @@
 ---
-layout: page
+layout: single
 title: Email Macro
 ---
+
 
 [← Back to VBA Notes](vba-notes.md)
 
