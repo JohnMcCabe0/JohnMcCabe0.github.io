@@ -1,6 +1,6 @@
 title: Random John Stuff
 description: Dangerous to let me have a website..
-theme: minima
+theme: jekyll-theme-time-machine
 
 header_pages:
   - vba-notes.md
