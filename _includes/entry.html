@@ -1,0 +1,5 @@
+<article class="entry">
+  <h3><a href="{{ include.post.url | relative_url }}">{{ include.post.title }}</a></h3>
+  <p class="entry__meta">{{ include.post.date | date: "%-d %B %Y" }}</p>
+  <p>{{ include.post.excerpt | strip_html | strip }}</p>
+</article>

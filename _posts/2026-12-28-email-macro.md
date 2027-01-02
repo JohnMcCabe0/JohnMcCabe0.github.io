@@ -3,7 +3,7 @@ layout: single
 title: "Email Macro"
 date: 2026-12-28
 classes: wide
-categories: [Excel]
+categories: [VBA]
 permalink: /vba/2026/12/28/email-macro
 excerpt: "Drafts Outlook emails with attachments automatically from a spreadsheet row range."
 ---

@@ -1,10 +1,9 @@
 ---
-layout: single
+layout: section
 title: "VBA Notes"
+section: VBA
 classes: wide
 excerpt: "Excel & Outlook automation snippets, setup patterns, and working macros."
-date: 2026-12-28
-categories: [Excel]
 permalink: /vba-notes
 ---
 
@@ -36,7 +35,3 @@ CleanUp:
     Application.ScreenUpdating = True
 End Sub
 ```
-
-## Working macros
-
-- [Email Macro](/vba/2026/12/28/email-macro): loops through a spreadsheet row range and drafts Outlook emails with attachments.

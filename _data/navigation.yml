@@ -1,7 +1,7 @@
 main:
   - title: "Blog"
     url: /
-  - title: "Topics"
-    url: /topics
+  - title: "VBA Notes"
+    url: /vba-notes
   - title: "Built with AI"
     url: /ai

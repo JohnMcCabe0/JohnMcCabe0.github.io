@@ -1,0 +1,13 @@
+---
+layout: single
+---
+{% comment %} The opening page of a section. Posts whose category matches "section" are listed here, newest first. {% endcomment %}
+<p>{{ page.excerpt | strip_html }}</p>
+{% assign posts = site.categories[page.section] %}
+{% if posts %}
+<div class="entries">
+{% for post in posts %}{% include entry.html post=post %}{% endfor %}
+</div>
+{% endif %}
+
+{{ content }}

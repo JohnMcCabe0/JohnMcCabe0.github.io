@@ -9,16 +9,16 @@ excerpt: "Dangerous to let me have a website. Excel and VBA notes, and a separat
   <p>{{ site.description }}</p>
 </header>
 
-<section aria-labelledby="posts">
-  <h2 id="posts">My notes</h2>
-  {% for post in site.posts %}
-  <article class="entry">
-    <h3><a href="{{ post.url | relative_url }}">{{ post.title }}</a></h3>
-    <p class="entry__meta">{{ post.date | date: "%-d %B %Y" }}{% for c in post.categories %}, <a href="/topics#{{ c | slugify }}">{{ c }}</a>{% endfor %}</p>
-    <p>{{ post.excerpt | strip_html | strip }}</p>
-  </article>
-  {% endfor %}
+{% assign sections = site.pages | where_exp: "p", "p.section" | sort: "title" %}
+{% for s in sections %}
+<section aria-labelledby="{{ s.section | slugify }}">
+  <h2 id="{{ s.section | slugify }}"><a href="{{ s.url | relative_url }}">{{ s.title }}</a></h2>
+  <p>{{ s.excerpt | strip_html }}</p>
+  <div class="entries">
+  {% for post in site.categories[s.section] %}{% include entry.html post=post %}{% endfor %}
+  </div>
 </section>
+{% endfor %}
 
 <section class="ai-shelf" aria-labelledby="ai">
   <h2 id="ai">Built with AI</h2>

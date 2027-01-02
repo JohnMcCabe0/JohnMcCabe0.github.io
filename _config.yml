@@ -9,6 +9,8 @@ plugins:
   - jekyll-feed
   - jekyll-seo-tag
 
+# Posts go in _posts. A post appears under the page whose "section" matches its category:
+# categories: [VBA] puts it under vba-notes.md.
 # Things made with AI live in _ai and get their own label and section, apart from the blog posts in _posts.
 collections:
   ai:
