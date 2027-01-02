@@ -22,6 +22,6 @@ excerpt: "Dangerous to let me have a website. Excel and VBA notes, and a separat
 
 <section class="ai-shelf" aria-labelledby="ai">
   <h2 id="ai">Built with AI</h2>
-  <p>These aren’t my notes. Claude, an AI assistant, coded and designed them.</p>
+  <p>These aren’t my sole creation. I used an AI for the coding - Handwritten notes on what that entails to follow!</p>
   {% include ai-list.html %}
 </section>
