@@ -22,6 +22,8 @@ A video editor that runs in your browser. Your videos stay on your device and no
 | **Audio** | Volume, mute, fades, music and voice-overs |
 | **Effects** | Ten looks, thirteen effects such as VHS, glitch and old film, and slow zooms and pans |
 | **Transitions** | Crossfade, dip to black, flash, push, wipe, circle and zoom |
+| **Overlay** | Put a video or photo on top of another, in a corner, a circle or the whole frame |
+| **Green screen** | Remove a plain green or blue background so the main video shows through |
 | **Text** | Animated titles, and captions written automatically from the speech |
 | **Export** | MP4 or WebM, in the size and frame rate you choose |
 

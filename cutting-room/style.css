@@ -49,8 +49,8 @@ nav{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:cente
 .play,.zoom,.tools{display:flex;align-items:center;gap:8px}
 #play{background:var(--ink);color:var(--bg);border-color:var(--ink);width:48px;border-radius:24px}
 #clock{font-weight:700;font-size:21px;font-variant-numeric:tabular-nums;min-width:4.2em;text-align:right}#length{color:var(--soft);font-variant-numeric:tabular-nums;white-space:nowrap}
-.tools{overflow-x:auto;scrollbar-width:none;padding:3px;justify-content:safe center}.tools button{flex:none;border-color:transparent;padding:0 10px}.tools button:hover:not(:disabled){border-color:var(--line)}
-.zoom input{width:120px}
+.tools{overflow-x:auto;scrollbar-width:none;padding:3px;justify-content:safe center}.tools button{flex:none;border-color:transparent;padding:0 7px}.tools button:hover:not(:disabled){border-color:var(--line)}
+.zoom input{width:90px}
 
 #tl{position:relative;overflow:auto;height:clamp(170px,30vh,270px);background:var(--bg);border-top:1px solid var(--line);overscroll-behavior:contain;outline-offset:-3px}
 #inner{position:relative;min-height:100%;touch-action:pan-x pan-y}
@@ -66,8 +66,11 @@ nav{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:cente
 .it.on i{display:block}.it i.l{left:-3px;border-radius:6px 0 0 6px}.it i.r{right:-3px;border-radius:0 6px 6px 0}
 @media(pointer:coarse){.tabs button{min-height:40px}}
 .looks{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}.looks button{display:grid;justify-items:center;gap:3px;padding:4px 4px 5px;font-size:14px;line-height:1.2}.looks canvas{width:100%;border-radius:4px;display:block}
+.two>.row{align-items:flex-end}
 .chips button{flex:0 1 auto;font-size:15px}
 .join{position:absolute;width:22px;height:22px;min-height:0;padding:0;margin-left:-11px;border-radius:50%;background:#fff;color:#1d1c1a;border:1px solid #1d1c1a;z-index:3}.join::before{content:"";position:absolute;inset:-5px}.join svg{width:12px;height:12px;stroke-width:2.6}.join[aria-pressed=true]{background:var(--hot);color:#fff;border-color:#fff}
+#stage.picking,#stage.picking *{cursor:crosshair}
+.tabs button{white-space:normal;line-height:1.1}
 #mark{position:absolute;width:4px;background:var(--hot);border-radius:2px;z-index:5;pointer-events:none}
 #head{position:absolute;top:0;bottom:0;left:0;width:2px;margin-left:-1px;background:var(--hot);z-index:3;pointer-events:none}
 #head::before{content:"";position:absolute;top:0;left:-7px;width:16px;height:18px;background:var(--hot);clip-path:polygon(0 0,100% 0,100% 55%,50% 100%,0 55%)}

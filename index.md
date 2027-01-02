@@ -19,7 +19,7 @@ feature_row:
     btn_label: "Play Now"
     btn_class: "btn--primary"
   - title: "Cutting Room"
-    excerpt: "A video editor in your browser: trim, crop, change speed, add effects, captions and music, then export."
+    excerpt: "A video editor in your browser: trim, crop, change speed, layer videos, add effects, captions and music, then export."
     url: "/video/2027/01/01/cutting-room"
     btn_label: "Take a Look"
     btn_class: "btn--primary"

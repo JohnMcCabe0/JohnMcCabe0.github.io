@@ -8,19 +8,21 @@ const fmt = (t, cs = true) => { t = Math.max(0, cs ? Math.round(t * 100) / 100 :
 const parseTime = s => { const p = String(s).trim().split(':').map(Number); return p.length && p.every(n => isFinite(n)) && s.trim() ? p.reduce((a, b) => a * 60 + b, 0) : NaN; };
 const MIN = .05; // shortest clip, in timeline seconds
 
-let S = { ratio: 'auto', bg: 'black', clips: [], audio: [], texts: [] };
+let S = { ratio: 'auto', bg: 'black', clips: [], overlays: [], audio: [], texts: [] };
 const sources = new Map();
-let sel = null;          // {type:'clips'|'audio'|'texts', id}
+let sel = null;          // {type:'clips'|'overlays'|'audio'|'texts', id}
 let tab = 'Trim', T = 0, pps = 40, fitted = true, hold = false, shift = null, cropRatio = 'free';
 const item = () => sel && S[sel.type].find(x => x.id === sel.id);
-const clip = () => sel?.type === 'clips' ? item() : null;
+const clip = () => sel?.type === 'clips' || sel?.type === 'overlays' ? item() : null; // anything with a picture
+const isTop = c => S.overlays.includes(c);
+const lenOf = x => x.end !== undefined ? x.end - x.start : x.speed ? clipLen(x) : x.out - x.in;
 const total = () => E.total(S);
 // The clip at time t, plus n, the one fading in over it, while a transition runs.
 const at = t => {
   const st = E.starts(S); let i = st.findIndex((s, k) => t < s + clipLen(S.clips[k]) - 1e-6); if (i < 0) i = st.length - 1;
   const two = i >= 0 && i + 1 < st.length && t >= st[i + 1] - 1e-6; return { i, c: S.clips[i], start: st[i] || 0, n: two ? S.clips[i + 1] : null, nstart: st[i + 1] };
 };
-const startOf = c => E.starts(S)[S.clips.indexOf(c)], within = c => T >= startOf(c) - 1e-6 && T <= startOf(c) + clipLen(c) + 1e-6;
+const startOf = c => isTop(c) ? c.start : E.starts(S)[S.clips.indexOf(c)], within = c => T >= startOf(c) - 1e-6 && T <= startOf(c) + clipLen(c) + 1e-6;
 const newClip = (src, a, b, more) => ({ id: uid(), src, in: a, out: b, ...structuredClone(E.CLIP), ...more });
 
 let toastTimer;
@@ -45,7 +47,7 @@ const idb = new Promise(ok => { try { const r = indexedDB.open('cutting-room', 1
 const dbDo = async (name, mode, fn) => { const db = await idb; if (!db) return undefined; return new Promise(ok => { try { const tx = db.transaction(name, mode), r = fn(tx.objectStore(name)); tx.oncomplete = () => ok(r.result); tx.onerror = tx.onabort = () => ok(undefined); } catch { ok(undefined); } }); };
 let storeTimer;
 function store() { clearTimeout(storeTimer); storeTimer = setTimeout(() => { if (!usesSample()) dbDo('state', 'readwrite', s => s.put(JSON.stringify(S), 'project')); }, 300); }
-const filesIn = P => new Set([...P.clips, ...P.audio].flatMap(x => x.rev ? [x.src, x.rev.src] : [x.src]));
+const filesIn = P => new Set([...P.clips, ...(P.overlays || []), ...P.audio].flatMap(x => x.rev ? [x.src, x.rev.src] : [x.src]));
 const used = () => filesIn(S);
 const usesSample = () => [...used()].some(id => sources.get(id)?.sample);
 
@@ -57,7 +59,7 @@ async function addSource(id, file, sample) {
   (async () => { if (src.v) await E.makeThumbs(src, redraw, alive); if (src.a) await E.makePeaks(src, redraw, alive); })().catch(e => console.warn('Timeline pictures:', e));
   return src;
 }
-async function importFiles(files) {
+async function importFiles(files, onTop) {
   files = [...files]; if (!files.length) return;
   pause(); toast(files.length > 1 ? `Opening ${files.length} files…` : `Opening ${files[0].name}…`, 60000);
   const bad = []; let added = 0, last = null;
@@ -65,9 +67,12 @@ async function importFiles(files) {
     try {
       const id = uid(), src = await addSource(id, f);
       if (src.kind === 'audio' && !S.clips.length) { sources.delete(id); bad.push(`${f.name}: add a video or photo first, then music to go with it.`); continue; }
-      if (src.kind !== 'audio') {
+      if (src.kind !== 'audio' && onTop && S.clips.length) {
+        const start = total() - T > .5 ? T : 0, len = Math.min(src.kind === 'image' ? 4 : src.dur, total() - start);
+        last = { id: uid(), src: id, ...structuredClone(E.OVERLAY), start, in: 0, out: len, x: .5, y: .5 }; corner(last, 'br'); S.overlays.push(last); sel = { type: 'overlays', id: last.id }; tab = 'Place';
+      } else if (src.kind !== 'audio') {
         const mine = x => !sources.get(x.src)?.sample;
-        if (S.clips.some(c => !mine(c))) { S.clips = S.clips.filter(mine); S.audio = S.audio.filter(mine); S.texts = S.texts.filter(x => !x.sample); T = 0; }
+        if (S.clips.some(c => !mine(c))) { S.clips = S.clips.filter(mine); S.overlays = S.overlays.filter(mine); S.audio = S.audio.filter(mine); S.texts = S.texts.filter(x => !x.sample); T = 0; }
         last = newClip(id, 0, src.kind === 'image' ? 4 : src.dur, src.kind === 'image' ? { move: 'in', fit: 'fill' } : {}); S.clips.push(last); sel = { type: 'clips', id: last.id };
       } else {
         const room = total() - T > .5 ? T : 0;
@@ -80,6 +85,12 @@ async function importFiles(files) {
   if (added) { fitted = true; commit(); seek(sel.type === 'clips' ? E.starts(S)[S.clips.indexOf(last)] : T); }
   bad.length ? toast(bad.join('\n'), 9000) : toast(added > 1 ? `Added ${added} files` : 'Added', 1500);
 }
+// Puts an overlay in a corner, the middle, or over the whole frame.
+function corner(o, where) {
+  if (where === 'full') { o.size = 100; o.x = o.y = .5; return; }
+  const [W, H] = E.frameSize(S, sources), [w, h] = E.overlayBox(W, H, o, sources.get(o.src)), m = .04 * Math.min(W, H), l = (m + w / 2) / W, t = (m + h / 2) / H;
+  o.x = where === 'mid' ? .5 : where[1] === 'l' ? l : 1 - l; o.y = where === 'mid' ? .5 : where[0] === 't' ? t : 1 - t;
+}
 async function loadSample() {
   toast('Loading the sample clips…', 60000);
   try {
@@ -87,7 +98,7 @@ async function loadSample() {
     const [a, b, m] = await Promise.all([get('sample-sea.mp4', 'video/mp4'), get('sample-train.mp4', 'video/mp4'), get('sample-music.mp3', 'audio/mpeg')]);
     await addSource('s-sea', a, true); await addSource('s-train', b, true); await addSource('s-music', m, true);
     const c1 = newClip('s-sea', 1, 7, { vol: .5, fi: .5 }), c2 = newClip('s-train', 0, 3.5, { vol: .4, tr: { type: 'circle', dur: 1 } }), c3 = newClip('s-train', 3.5, 7.5, { vol: .4, speed: .5, fo: 1, vfo: 1, look: 'seventies', fx: { film: 60 } });
-    S = { ratio: 'auto', bg: 'black', clips: [c1, c2, c3], audio: [{ id: uid(), src: 's-music', start: 0, in: 0, out: 16.5, vol: .8, mute: false, fi: 0, fo: 2 }],
+    S = { ratio: 'auto', bg: 'black', clips: [c1, c2, c3], overlays: [], audio: [{ id: uid(), src: 's-music', start: 0, in: 0, out: 16.5, vol: .8, mute: false, fi: 0, fo: 2 }],
       texts: [{ id: uid(), sample: true, text: 'A day by the sea', start: .6, end: 4, x: .5, y: .86, size: 11, color: '#ffffff', style: 'shadow', font: 'Barlow', anim: 'rise' }] };
     sel = { type: 'clips', id: c1.id }; hist = [JSON.stringify(S)]; hi = 0; fitted = true;
     refresh(); seek(1.4); toast('Sample clips. Add your own video to replace them.', 5000);
@@ -114,14 +125,33 @@ async function boot() {
 // next clip, and both run during a transition. A player holds either a video element or a photo.
 const view = $('view'), vctx = view.getContext('2d', { alpha: false });
 let playing = false, cur = 0, ac = null, pi = 0, lastNow = 0;
-const P = [0, 1].map(() => {
+function makePlayer() {
   const v = document.createElement('video'), p = { v, src: null, img: null, want: null, sent: null, busy: false, ready: null, live: false };
   Object.assign(v, { preload: 'auto', playsInline: true }); v.setAttribute('playsinline', '');
   v.style.cssText = 'position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:0;top:0'; document.body.append(v);
   const settle = () => { p.busy = false; if (p.img) return; if (p.want !== p.sent) kick(p); else if (!playing) { draw(); looksSoon(); } };
   v.addEventListener('seeked', settle); v.addEventListener('loadeddata', settle);
   return p;
-});
+}
+const P = [makePlayer(), makePlayer()];
+// Each overlay has a player of its own, kept in step with the main video.
+const TP = new Map();
+const topPlayer = o => { if (!TP.has(o.id)) TP.set(o.id, makePlayer()); return TP.get(o.id); };
+const topsAt = t => S.overlays.filter(o => t >= o.start - 1e-6 && t < o.start + clipLen(o) - 1e-6);
+const wire = p => { if (p.g || !ac) return; p.g = ac.createGain(); p.g.gain.value = 0; ac.createMediaElementSource(p.v).connect(p.g).connect(ac.destination); };
+function dropTops() { for (const [id, p] of TP) if (!S.overlays.some(o => o.id === id)) { p.v.pause(); p.v.removeAttribute('src'); p.v.load(); p.v.remove(); TP.delete(id); } }
+function syncTops() {
+  for (const o of S.overlays) {
+    const p = topPlayer(o), local = T - o.start, len = clipLen(o); wire(p);
+    if (local >= 0 && local < len) {
+      if (still(o)) aim(p, o); else {
+        const want = srcTime(o, local);
+        if (p.v.paused || p.src !== o.src) run(p, o, want); else if (!p.v.seeking && Math.abs(p.v.currentTime - want) > .15 * Math.max(1, o.speed)) p.v.currentTime = want;
+      }
+      p.g.gain.value = o.mute ? 0 : o.vol * E.fadeAt(local, len, o.fi, o.fo);
+    } else { p.g.gain.value = 0; if (!p.v.paused && p.unlocked !== 'now') p.v.pause(); if (local < 0 && local > -1.5 && (p.src !== o.src || p.want !== clamp(o.in, 0, sources.get(o.src).dur - .01))) aim(p, o, o.in); }
+  }
+}
 function kick(p) { p.busy = true; p.since = performance.now(); p.sent = p.want; p.v.currentTime = p.want; }
 const setRate = (v, c) => { v.playbackRate = v.defaultPlaybackRate = c.speed; v.preservesPitch = v.webkitPreservesPitch = c.pitch; };
 const still = c => E.isImage(sources.get(c?.src));
@@ -142,6 +172,8 @@ function seek(t) {
   if (P[cur].src !== a.c.src && P[1 - cur].src === a.c.src) cur = 1 - cur;
   if (a.n) aim(P[1 - cur], a.n, srcTime(a.n, T - a.nstart));
   aim(P[cur], a.c, srcTime(a.c, T - a.start));
+  const show = topsAt(T), c = cropping() && clip(); if (c && isTop(c) && !show.includes(c)) show.push(c);
+  for (const o of show) aim(topPlayer(o), o, srcTime(o, T - o.start));
 }
 function fitStage() {
   const box = $('stage').getBoundingClientRect(), a = view.width / view.height, w = Math.min(box.width - 32, (box.height - 32) * a);
@@ -153,18 +185,20 @@ function draw() {
   const k = Math.min(1, 1280 / Math.max(w, h)); w = Math.max(2, Math.round(w * k)); h = Math.max(2, Math.round(h * k));
   let layers = [[P[cur], a.c, a.start], ...(a.n ? [[P[1 - cur], a.n, a.nstart]] : [])].filter(l => l[1] && (!raw || l[1] === raw))
     .map(([p, c, start]) => ({ c, local: Math.max(0, T - start), img: shows(p, c), iw: sources.get(c.src).w, ih: sources.get(c.src).h }));
+  const top = o => ({ c: o, local: Math.max(0, T - o.start), img: shows(topPlayer(o), o), iw: sources.get(o.src).w, ih: sources.get(o.src).h });
+  let tops = raw ? [] : topsAt(T).map(top); if (raw && isTop(raw)) layers = [top(raw)];
   const both = layers.length > 1; if (playing && both && layers[0].img && !layers[1].img) layers.pop();
-  if (a.c && !layers.every(l => l.img) && view.width === w && view.height === h) { overlay(); return; } // hold the last picture while the next loads
+  if (a.c && !(layers.every(l => l.img) && (playing || tops.every(l => l.img))) && view.width === w && view.height === h) { overlay(); return; } // hold the last picture while the next loads
   if (view.width !== w || view.height !== h) { view.width = w; view.height = h; fitStage(); }
-  if (raw) layers = layers.slice(0, 1).map(l => ({ ...l, c: { ...raw, crop: E.CLIP.crop, vfi: 0, vfo: 0, move: 'none', fx: {} } }));
-  E.drawFrame(vctx, w, h, raw ? { ...S, texts: [] } : S, T, layers, layers.length > 1 && { type: a.n.tr.type, p: (T - a.nstart) / (a.start + clipLen(a.c) - a.nstart) });
+  if (raw) layers = layers.slice(0, 1).map(l => ({ ...l, c: { ...raw, crop: E.CLIP.crop, vfi: 0, vfo: 0, move: 'none', fx: {}, key: null } }));
+  E.drawFrame(vctx, w, h, raw ? { ...S, texts: [] } : S, T, layers, layers.length > 1 && { type: a.n.tr.type, p: (T - a.nstart) / (a.start + clipLen(a.c) - a.nstart) }, tops);
   overlay();
 }
 
 function audioOn() {
   if (!ac) {
     ac = new (window.AudioContext || window.webkitAudioContext)();
-    for (const p of P) { p.g = ac.createGain(); p.g.gain.value = 0; ac.createMediaElementSource(p.v).connect(p.g).connect(ac.destination); }
+    P.forEach(wire);
   }
   if (ac.state !== 'running') ac.resume();
 }
@@ -201,11 +235,12 @@ function play() {
   const a = at(T); pi = a.i; P.forEach(p => { p.ready = null; p.live = false; }); P[cur].unlocked = true;
   run(P[cur], a.c, srcTime(a.c, T - a.start));
   if (a.n) { P[1 - cur].live = P[1 - cur].unlocked = true; run(P[1 - cur], a.n, srcTime(a.n, T - a.nstart)); } else prep(pi + 1);
+  for (const o of S.overlays) { const p = topPlayer(o); if (p.unlocked || still(o)) continue; wire(p); if (p.src !== o.src) aim(p, o, o.in); p.unlocked = 'now'; p.v.play().then(() => { p.unlocked = true; if (!playing || !topsAt(T).includes(o)) p.v.pause(); }).catch(() => { p.unlocked = true; }); }
   overlay(); requestAnimationFrame(tick);
 }
 function pause() {
   if (!playing) return;
-  playing = false; P.forEach(p => { p.v.pause(); p.ready = null; p.live = false; }); for (const m of music.values()) m.el.pause();
+  playing = false; P.forEach(p => { p.v.pause(); p.ready = null; p.live = false; }); for (const p of TP.values()) p.v.pause(); for (const m of music.values()) m.el.pause();
   $('playicon').setAttribute('d', 'M7 4v16l13-8z'); $('play').setAttribute('aria-label', 'Play');
   seek(T);
 }
@@ -224,7 +259,7 @@ function tick(now) {
     pi++; prep(pi + 1);
   }
   P[cur].g.gain.value = E.soundGain(S, pi, T - st[pi]); P[1 - cur].g.gain.value = P[1 - cur].live ? E.soundGain(S, pi + 1, T - st[pi + 1]) : 0;
-  syncMusic(); draw(); moveHead(true); requestAnimationFrame(tick);
+  syncMusic(); syncTops(); draw(); moveHead(true); requestAnimationFrame(tick);
 }
 
 // Handles drawn over the preview: crop box, or text boxes.
@@ -233,10 +268,12 @@ function overlay() {
   if (cropping()) {
     const r = c.crop, pos = `left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%`;
     html = `<div class="shade"><div style="${pos}"></div></div><div class="crop" style="${pos}">${[['nw', 0, 0], ['n', 50, 0], ['ne', 100, 0], ['e', 100, 50], ['se', 100, 100], ['s', 50, 100], ['sw', 0, 100], ['w', 0, 50]].map(([d, x, y]) => `<b data-d="${d}" style="left:${x}%;top:${y}%;cursor:${d}-resize"></b>`).join('')}</div>`;
-  } else if (!playing) for (const x of S.texts) if (T >= x.start && T < x.end) {
+  } else if (!playing) {
+    for (const o of topsAt(T)) { const [w, h] = E.overlayBox(view.width, view.height, o, sources.get(o.src)), on = sel?.id === o.id; html += `<div class="tx ${on ? 'on' : ''}" data-id="${o.id}" data-top="1" style="left:${o.x * 100}%;top:${o.y * 100}%;width:${w / view.width * 100}%;height:${h / view.height * 100}%">${on ? '<b></b>' : ''}</div>`; }
+    for (const x of S.texts) if (T >= x.start && T < x.end) {
     const L = E.layoutText(vctx, view.width, view.height, x);
     html += `<div class="tx ${sel?.id === x.id ? 'on' : ''}" data-id="${x.id}" style="left:${x.x * 100}%;top:${x.y * 100}%;width:${L.w / view.width * 100}%;height:${L.h / view.height * 100}%">${sel?.id === x.id ? '<b></b>' : ''}</div>`;
-  }
+  } }
   if (o.dataset.h !== html) { o.innerHTML = html; o.dataset.h = html; }
 }
 
@@ -256,6 +293,7 @@ function cropAspect(c) {
 }
 $('over').addEventListener('pointerdown', e => {
   const box = $('frame').getBoundingClientRect(), t = e.target;
+  if (picking) { e.preventDefault(); return pickColour((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height); }
   if (t.closest('.crop')) {
     const c = clip(), r0 = { ...c.crop }, d = t.dataset.d || '', k = cropAspect(c), m = .04;
     drag(e, (px, py) => {
@@ -274,13 +312,13 @@ $('over').addEventListener('pointerdown', e => {
       c.crop = { x, y, w, h }; overlay(); cropNote();
     }, () => { commit(); });
   } else if (t.closest('.tx')) {
-    const id = t.closest('.tx').dataset.id, x = S.texts.find(q => q.id === id); select('texts', id);
+    const id = t.closest('.tx').dataset.id, ty = t.closest('.tx').dataset.top ? 'overlays' : 'texts', x = S[ty].find(q => q.id === id); select(ty, id);
     const s0 = { x: x.x, y: x.y, size: x.size }, cx = box.left + x.x * box.width, cy = box.top + x.y * box.height, d0 = Math.hypot(e.clientX - cx, e.clientY - cy);
     const scale = t.tagName === 'B';
     drag(e, (px, py, ev) => {
-      if (scale) x.size = clamp(s0.size * Math.hypot(ev.clientX - cx, ev.clientY - cy) / d0, 2, 60);
+      if (scale) x.size = clamp(s0.size * Math.hypot(ev.clientX - cx, ev.clientY - cy) / d0, ty === 'texts' ? 2 : 5, ty === 'texts' ? 60 : 200);
       else { const snap = v => Math.abs(v - .5) < .015 ? .5 : v; x.x = snap(clamp(s0.x + px / box.width, 0, 1)); x.y = snap(clamp(s0.y + py / box.height, 0, 1)); }
-      draw();
+      draw(); const o = $('o-size'); if (o) { o.textContent = Math.round(x.size); $('f-size').value = x.size; }
     }, () => { shareStyle(x); commit(); });
   }
 });
@@ -289,7 +327,7 @@ function cropNote() { const c = clip(), n = $('cropsize'); if (n && c) n.textCon
 
 // ---------- timeline ----------
 
-const PAD = 18, RULER = 28, TH = 28, VH = 76, AH = 44, GAP = 6, tl = $('tl'), lanes = $('lanes'), lctx = lanes.getContext('2d');
+const PAD = 18, RULER = 28, TH = 28, OH = 54, VH = 76, AH = 44, GAP = 6, tl = $('tl'), lanes = $('lanes'), lctx = lanes.getContext('2d');
 const X = t => PAD + t * pps;
 const fitPps = () => Math.max(.5, (tl.clientWidth - PAD * 2 - 8) / Math.max(1, total()));
 const maxPps = 240;
@@ -297,8 +335,8 @@ const maxPps = 240;
 function rows(list, end) { const ends = []; return list.map(x => { if (end(x) <= x.start) return 0; let r = ends.findIndex(v => v <= x.start + 1e-6); if (r < 0) r = ends.length; ends[r] = end(x); return r; }); }
 function layout() {
   const tr = rows(S.texts, x => x.end), ar = rows(S.audio, x => x.start + x.out - x.in);
-  const nt = Math.max(1, ...tr.map(r => r + 1)), vy = RULER + nt * (TH + 4) + 2, ay = vy + VH + GAP;
-  return { tr, ar, vy, ay, h: ay + Math.max(1, ...ar.map(r => r + 1)) * (AH + 4) + 8 };
+  const or = rows(S.overlays, o => o.start + clipLen(o)), nt = Math.max(1, ...tr.map(r => r + 1)), oy = RULER + nt * (TH + 4) + 2, no = Math.max(0, ...or.map(r => r + 1)), vy = oy + no * (OH + 4) + (no ? 2 : 0), ay = vy + VH + GAP;
+  return { tr, ar, or, oy, no, vy, ay, h: ay + Math.max(1, ...ar.map(r => r + 1)) * (AH + 4) + 8 };
 }
 const clipX = (i, st) => X(st[i]) + (shift && i >= shift.i ? shift.sec * pps : 0);
 function timeline() {
@@ -310,6 +348,7 @@ function timeline() {
   $('items').innerHTML =
     S.texts.map((x, i) => !here(x) ? '' : box('texts', x, X(x.start), RULER + L.tr[i] * (TH + 4), (x.end - x.start) * pps, TH, x.text, 'text')).join('') +
     S.clips.map((c, i) => box('clips', c, clipX(i, st) + 1, L.vy, clipLen(c) * pps - 2, VH, clipLen(c) * pps > 46 && [sources.get(c.src).name, c.speed !== 1 && +c.speed.toFixed(2) + '×', c.mute && 'muted'].filter(Boolean).join(', '))).join('') +
+    S.overlays.map((o, i) => box('overlays', o, X(o.start), L.oy + L.or[i] * (OH + 4), clipLen(o) * pps, OH, clipLen(o) * pps > 46 && sources.get(o.src).name)).join('') +
     S.audio.map((x, i) => box('audio', x, X(x.start), L.ay + L.ar[i] * (AH + 4), (x.out - x.in) * pps, AH, sources.get(x.src).name)).join('') + S.clips.map((c, i) => { // a button on every join
       const tr = E.trLen(S, i), mid = clipX(i, st) + tr * pps / 2; if (!i || Math.min(clipLen(c), clipLen(S.clips[i - 1])) * pps < 34 || shift) return '';
       return `<button class="join" data-join="${c.id}" aria-pressed="${tr > 0}" aria-label="Transition into this clip" title="${tr ? E.TRANSITIONS.find(t => t[0] === c.tr.type)[1] : 'Add a transition'}" style="left:${mid}px;top:${L.vy + VH - 24}px"><svg viewBox="0 0 24 24"><path d="${tr ? 'M4 5v14l16-14v14z' : 'M12 5v14M5 12h14'}"/></svg></button>`; }).join('');
@@ -330,7 +369,7 @@ function paintLanes() {
     g.fillRect(X(t) - sx, 0, 1, 9); for (let q = 1; q < 5; q++) g.fillRect(X(t + step * q / 5) - sx, 0, 1, 4);
     g.fillText(step < 1 ? fmt(t) : fmt(t, false), X(t) - sx + 5, 15);
   }
-  g.globalAlpha = .1; for (const [y, h] of [[RULER, L.vy - RULER - 6], [L.vy, VH], [L.ay, L.h - L.ay - 12]]) g.fillRect(0, y, W, h); g.globalAlpha = 1;
+  g.globalAlpha = .1; for (const [y, h] of [[RULER, L.oy - RULER - 6], ...(L.no ? [[L.oy, L.vy - L.oy - 6]] : []), [L.vy, VH], [L.ay, L.h - L.ay - 12]]) g.fillRect(0, y, W, h); g.globalAlpha = 1;
   if (!S.texts.length && S.clips.length) g.fillText('Text', 18, RULER + TH / 2 + 1);
   if (!S.audio.length && S.clips.length) g.fillText('Music and voice-over', 18, L.ay + AH / 2 + 1);
   const wave = (x, src, l, w, mid, half, speed, both) => { // level at each pixel, with volume and fades applied
@@ -343,18 +382,20 @@ function paintLanes() {
     }
     g.fill();
   };
-  const st = E.starts(S), FH = VH - 24;
-  S.clips.forEach((c, i) => {
-    const l = clipX(i, st) + 1 - sx, w = clipLen(c) * pps - 2, src = sources.get(c.src); if (l > W || l + w < 0 || w <= 0) return;
-    g.save(); g.beginPath(); g.roundRect(l, L.vy, w, VH, 5); g.clip(); g.fillStyle = '#34312d'; g.fillRect(l, L.vy, w, VH);
+  const st = E.starts(S);
+  const strip = (c, l, y, w, h, wh) => { // filmstrip with its sound underneath
+    const src = sources.get(c.src), FH = h - wh; if (l > W || l + w < 0 || w <= 0) return;
+    g.save(); g.beginPath(); g.roundRect(l, y, w, h, 5); g.clip(); g.fillStyle = '#34312d'; g.fillRect(l, y, w, h);
     const tw = FH * src.w / src.h, n = src.thumbs.length;
     if (n) for (let x = Math.max(0, Math.floor(-l / tw)) * tw; x < w && l + x < W; x += tw) {
       const k = clamp(Math.floor((c.in + (x + tw / 2) / pps * c.speed) / src.dur * n), 0, n - 1); let im = null;
-      for (let o = 0; o < n && !im; o++) im = src.thumbs[k - o] || src.thumbs[k + o]; if (im) g.drawImage(im, l + x, L.vy, tw + .5, FH);
+      for (let o = 0; o < n && !im; o++) im = src.thumbs[k - o] || src.thumbs[k + o]; if (im) g.drawImage(im, l + x, y, tw + .5, FH);
     }
-    g.fillStyle = '#d9d4ca'; if (src.a) wave(c, src, l, w, L.vy + VH - 2, 19, c.speed, false);
+    g.fillStyle = '#d9d4ca'; if (src.a) wave(c, src, l, w, y + h - 2, wh - 5, c.speed, false);
     g.restore();
-  });
+  };
+  S.overlays.forEach((o, i) => strip(o, X(o.start) - sx, L.oy + L.or[i] * (OH + 4), clipLen(o) * pps, OH, 14));
+  S.clips.forEach((c, i) => strip(c, clipX(i, st) + 1 - sx, L.vy, clipLen(c) * pps - 2, VH, 24));
   S.clips.forEach((c, i) => { const tr = E.trLen(S, i) * pps, l = clipX(i, st) - sx; if (tr > 0 && l < W && l + tr > 0) { g.fillStyle = 'rgba(255,255,255,.42)'; g.beginPath(); g.moveTo(l, L.vy); g.lineTo(l + tr, L.vy); g.lineTo(l, L.vy + VH); g.fill(); g.fillStyle = 'rgba(0,0,0,.3)'; g.beginPath(); g.moveTo(l + tr, L.vy); g.lineTo(l + tr, L.vy + VH); g.lineTo(l, L.vy + VH); g.fill(); } });
   S.audio.forEach((x, i) => {
     const l = X(x.start) - sx, w = (x.out - x.in) * pps, y = L.ay + L.ar[i] * (AH + 4); if (l > W || l + w < 0) return;
@@ -412,7 +453,7 @@ $('inner').addEventListener('pointerdown', e => {
       const rest = S.clips.filter(c => c !== x), mx = to < rest.length ? X(st[S.clips.indexOf(rest[to])]) : X(total());
       let m = $('mark'); if (!m) { m = document.createElement('div'); m.id = 'mark'; $('items').append(m); } m.style.cssText = `left:${mx - 2}px;top:${layout().vy - 4}px;height:${VH + 8}px`;
     } else {
-      const len = type === 'audio' ? o.out - o.in : o.end - o.start; let s = o.start + dx / pps; const a = snap(s, x), b = snap(s + len, x) - len;
+      const len = lenOf(o); let s = o.start + dx / pps; const a = snap(s, x), b = snap(s + len, x) - len;
       s = Math.max(0, Math.abs(a - s) > 1e-9 ? a : b); x.start = s; if (type === 'texts') { x.end = s + len; if (x.cl) anchor(x); } timeline();
     }
   }, () => {
@@ -427,6 +468,11 @@ function trimBy(type, x, o, h, d, i, st) {
     if (h === 'l' && still(x)) { x.out = Math.max(MIN, o.out - d); shift = { i, sec: o.out - x.out }; T = st[i]; return; } // a photo only has a length
     if (h === 'l') { x.in = clamp(o.in + d * s, 0, o.out - MIN * s); shift = { i, sec: (x.in - o.in) / s }; if (x.in === o.in) shift = null; T = st[i] + E.trLen(S, i); aim(P[cur], x, x.in); }
     else { x.out = clamp(o.out + d * s, o.in + MIN * s, dur); T = st[i] + clipLen(x); aim(P[cur], x, x.out - .03); }
+  } else if (type === 'overlays') {
+    const dur = sources.get(x.src).dur, s = o.speed, end = o.start + clipLen(o);
+    if (h === 'l') { const a = clamp(snap(o.start + d, x) - o.start, Math.max(still(x) ? -1e9 : -o.in / s, -o.start), clipLen(o) - MIN); x.start = o.start + a; if (still(x)) x.out = o.out - a; else x.in = o.in + a * s; T = x.start; }
+    else { x.out = clamp(o.in + (snap(end + d, x) - o.start) * s, o.in + MIN * s, still(x) ? 600 : dur); T = clamp(x.start + clipLen(x) - .03, 0, total()); }
+    aim(topPlayer(x), x, srcTime(x, T - x.start));
   } else if (type === 'audio') {
     const dur = sources.get(x.src).dur;
     if (h === 'l') { const a = clamp(snap(o.start + d, x) - o.start, Math.max(-o.in, -o.start), o.out - o.in - MIN); x.in = o.in + a; x.start = o.start + a; }
@@ -441,9 +487,9 @@ const ACT = {
   split() {
     pause(); const x = item();
     if (sel && sel.type !== 'clips' && x) {
-      const end = sel.type === 'audio' ? x.start + x.out - x.in : x.end; if (T <= x.start + MIN || T >= end - MIN) return toast('Move the playhead over the selected item to split it');
+      const end = x.start + lenOf(x); if (T <= x.start + MIN || T >= end - MIN) return toast('Move the playhead over the selected item to split it');
       const b = { ...structuredClone(x), id: uid(), start: T };
-      if (sel.type === 'audio') { b.in = x.in + T - x.start; x.out = b.in; x.fo = 0; b.fi = 0; } else x.end = T;
+      if (sel.type === 'texts') x.end = T; else { if (still(x)) { const k = T - x.start; b.out = x.out - k; x.out = x.in + k; } else { b.in = x.in + (T - x.start) * (x.speed || 1); x.out = b.in; } x.fo = b.fi = 0; if (x.speed) x.vfo = b.vfi = 0; }
       S[sel.type].push(b); sel.id = b.id; return commit();
     }
     const { i, c, start, n } = at(T); if (!c) return; const k = T - start;
@@ -455,7 +501,7 @@ const ACT = {
   },
   del() { const x = item(); if (!x) return; pause(); const i = S[sel.type].indexOf(x), ty = sel.type; S[ty].splice(i, 1); const n = ty === 'clips' && (S.clips[i] || S.clips[i - 1]); sel = n ? { type: ty, id: n.id } : null; T = Math.min(T, total()); commit(); seek(T); },
   dup() {
-    const x = item(); if (!x) return; pause(); const b = { ...structuredClone(x), id: uid() }, len = sel.type === 'audio' ? x.out - x.in : x.end - x.start;
+    const x = item(); if (!x) return; pause(); const b = { ...structuredClone(x), id: uid() }, len = sel.type === 'clips' ? 0 : lenOf(x);
     if (sel.type !== 'clips') { b.start = x.start + len; if (sel.type === 'texts') b.end = b.start + len; }
     S[sel.type].splice(S[sel.type].indexOf(x) + 1, 0, b); sel.id = b.id; commit();
   },
@@ -474,19 +520,21 @@ const ACT = {
     const x = { id: uid(), text: 'Your text', start: T, end: Math.max(T + .5, Math.min(total(), T + 3)), x: .5, y: .5, size: 11, color: '#ffffff', style: 'shadow', font: 'Barlow', anim: 'none' };
     S.texts.push(x); sel = { type: 'texts', id: x.id }; commit(); seek(T); $('f-text')?.select();
   },
+  addtop() { pick('video/*,image/*,.mkv,.mov', true); },
   addmusic() { pick('audio/*,.m4a'); }, add() { pick('video/*,audio/*,image/*,.mkv,.mov,.m4a'); }, add2() { ACT.add(); }, sample: loadSample,
   undo: () => travel(-1), redo: () => travel(1), play: () => playing ? pause() : play(), export: openExport,
   async saveframe() {
     if (!S.clips.length) return; pause(); await new Promise(r => setTimeout(r, 120));
     const [w, h] = E.outputSize(S, sources), cv = Object.assign(document.createElement('canvas'), { width: w, height: h }), a = at(T);
     const layer = (p, c, start) => ({ c, local: T - start, img: shows(p, c), iw: sources.get(c.src).w, ih: sources.get(c.src).h });
-    await E.loadFonts(S); E.drawFrame(cv.getContext('2d'), w, h, S, T, [layer(P[cur], a.c, a.start), ...(a.n ? [layer(P[1 - cur], a.n, a.nstart)] : [])], a.n && { type: a.n.tr.type, p: (T - a.nstart) / E.trLen(S, a.i + 1) });
+    await E.loadFonts(S); E.drawFrame(cv.getContext('2d'), w, h, S, T, [layer(P[cur], a.c, a.start), ...(a.n ? [layer(P[1 - cur], a.n, a.nstart)] : [])], a.n && { type: a.n.tr.type, p: (T - a.nstart) / E.trLen(S, a.i + 1) }, topsAt(T).map(o => layer(topPlayer(o), o, o.start)));
     cv.toBlob(b => saveFile(`Frame ${fmt(T).replace(/[:.]/g, '-')}.png`, b), 'image/png');
   },
 };
 for (const k of Object.keys(ACT)) $(k)?.addEventListener('click', () => ACT[k]());
-function pick(accept) { $('file').accept = accept; $('file').value = ''; $('file').click(); }
-$('file').addEventListener('change', e => importFiles(e.target.files));
+let pickTop = false;
+function pick(accept, top = false) { pickTop = top; $('file').accept = accept; $('file').value = ''; $('file').click(); }
+$('file').addEventListener('change', e => importFiles(e.target.files, pickTop));
 
 // ---------- settings panel ----------
 
@@ -495,7 +543,7 @@ const check = (k, label, on) => `<label class="check"><input id="f-${k}" data-k=
 const btns = (k, list, now) => `<div class="row">${list.map(([v, l]) => `<button data-set="${k}" data-v="${v}" aria-pressed="${String(now) === String(v)}">${l}</button>`).join('')}</div>`;
 const choose = (k, label, list, now) => `<label>${label}<select id="f-${k}" data-k="${k}">${list.map(([v, l]) => `<option value="${v}" ${String(v) === String(now) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
 const pc = v => Math.round(v * 100) + '%', sec = v => (+v).toFixed(1) + ' s', sgn = v => (v > 0 ? '+' : '') + Math.round(v), times = v => +(+v).toFixed(2) + '×';
-const SHOW = { trdur: sec, lookAmt: v => Math.round(v), moveAmt: v => v + '%', vol: pc, fi: sec, fo: sec, vfi: sec, vfo: sec, bri: sgn, con: sgn, sat: sgn, warm: sgn, speedlog: v => times(2 ** v), size: v => Math.round(v) };
+const SHOW = { opacity: v => Math.round(v) + '%', border: v => v, trdur: sec, lookAmt: v => Math.round(v), moveAmt: v => v + '%', vol: pc, fi: sec, fo: sec, vfi: sec, vfo: sec, bri: sgn, con: sgn, sat: sgn, warm: sgn, speedlog: v => times(2 ** v), size: v => Math.round(v) };
 const maxFade = x => Math.max(.1, Math.min(10, (x.speed ? clipLen(x) : x.out - x.in)));
 const sound = x => range('vol', 'Volume', 0, 2, .01, x.vol, pc(x.vol)) + check('mute', 'Mute', x.mute) + range('fi', 'Fade in', 0, maxFade(x), .1, x.fi, sec(x.fi)) + range('fo', 'Fade out', 0, maxFade(x), .1, x.fo, sec(x.fo));
 const inout = x => `<div class="two"><label>Start<input id="f-tin" data-k="tin" type="text" value="${fmt(x.in)}"></label><label>End<input id="f-tout" data-k="tout" type="text" value="${fmt(x.out)}"></label></div>`;
@@ -508,7 +556,7 @@ const TABS = {
   Crop: c => `<label>Crop shape</label>${btns('cropRatio', [['free', 'Free'], ['original', 'Original'], ['16:9', '16:9'], ['9:16', '9:16'], ['1:1', '1:1'], ['4:5', '4:5'], ['4:3', '4:3']], cropRatio)}
     <p class="note" id="cropsize"></p><div class="row"><button data-act="left">Rotate left</button><button data-act="right">Rotate right</button></div>
     <div class="row"><button data-act="fh" aria-pressed="${c.fh}">Flip sideways</button><button data-act="fv" aria-pressed="${c.fv}">Flip upside down</button></div>
-    <label>In the finished frame</label>${btns('fit', [['fit', 'Show all of it'], ['fill', 'Fill the frame']], c.fit)}<div class="row"><button data-act="uncrop">Reset crop</button></div>`,
+    ${isTop(c) ? '' : `<label>In the finished frame</label>${btns('fit', [['fit', 'Show all of it'], ['fill', 'Fill the frame']], c.fit)}`}<div class="row"><button data-act="uncrop">Reset crop</button></div>`,
   Speed: c => still(c) ? '<p class="note">A photo has no speed. Set how long it shows under Trim.</p>' : `${range('speedlog', 'Speed', -3.3219, 3, .01, Math.log2(c.speed), times(c.speed))}${btns('speed', [.25, .5, 1, 1.5, 2, 4].map(v => [v, v + '×']), +c.speed.toFixed(2))}
     <label>Or set the length, in seconds<input id="f-len" data-k="len" type="text" inputmode="decimal" value="${clipLen(c).toFixed(2)}"></label>${check('pitch', 'Keep voices at their normal pitch', c.pitch)}
     <p class="note" id="speednote"></p><div class="row"><button data-do="reverse" aria-pressed="${!!c.rev}">${c.rev ? 'Play forwards again' : 'Play backwards'}</button></div>`,
@@ -519,15 +567,38 @@ const TABS = {
     <label>Movement</label>${btns('move', E.MOVES, c.move)}${c.move === 'none' ? '' : range('moveAmt', 'How much it moves', 4, 60, 1, c.moveAmt, c.moveAmt + '%')}
     <div class="row"><button data-act="nofx">Remove all</button><button data-act="allfx">Use on every clip</button></div>`,
   Colour: c => range('bri', 'Brightness', -100, 100, 1, c.bri, sgn(c.bri)) + range('con', 'Contrast', -100, 100, 1, c.con, sgn(c.con)) + range('sat', 'Colour strength', -100, 100, 1, c.sat, sgn(c.sat)) + range('warm', 'Warmth', -100, 100, 1, c.warm, sgn(c.warm))
-    + range('vfi', 'Fade from black', 0, maxFade(c), .1, c.vfi, sec(c.vfi)) + range('vfo', 'Fade to black', 0, maxFade(c), .1, c.vfo, sec(c.vfo)) + '<div class="row"><button data-act="uncolour">Reset colour</button><button data-act="allcolour">Use on every clip</button></div>',
-  Frame: frameTab,
+    + range('vfi', isTop(c) ? 'Fade in' : 'Fade from black', 0, maxFade(c), .1, c.vfi, sec(c.vfi)) + range('vfo', isTop(c) ? 'Fade out' : 'Fade to black', 0, maxFade(c), .1, c.vfo, sec(c.vfo)) + '<div class="row"><button data-act="uncolour">Reset colour</button><button data-act="allcolour">Use on every clip</button></div>',
+  Frame: c => frameTab() + '<div class="row"><button data-act="lift">Turn this clip into an overlay</button></div>',
+  Place: c => `<label>Position</label>${btns('corner', [['tl', 'Top left'], ['tr', 'Top right'], ['bl', 'Bottom left'], ['br', 'Bottom right'], ['mid', 'Middle'], ['full', 'Whole frame']], '')}
+    ${range('size', 'Size', 5, 200, 1, c.size, Math.round(c.size))}${range('opacity', 'Opacity', 0, 100, 1, c.opacity, Math.round(c.opacity) + '%')}
+    <label>Shape</label>${btns('shape', [['rect', 'Square corners'], ['round', 'Rounded'], ['circle', 'Circle']], c.shape)}
+    ${range('border', 'Border', 0, 10, .5, c.border, c.border)}${c.border ? `<label>Border colour<input id="f-edge" data-k="edge" type="color" value="${c.edge}"></label>` : ''}${check('shadow', 'Soft shadow', c.shadow)}
+    ${S.overlays.length > 1 ? '<div class="row"><button data-act="forward">Bring forward</button><button data-act="back">Send back</button></div>' : ''}<div class="row"><button data-act="settle">Move to the main video</button></div><p class="note">Drag it on the preview to move it, or pull its corner to resize.</p>`,
+  'Green screen': c => `${check('keyon', 'Remove the background colour', c.key.on)}${!c.key.on ? '<p class="note">For footage filmed in front of a plain green or blue screen. The colour is found for you and the main video shows through.</p>' : `<div class="two"><label>Colour to remove<input id="f-keycolor" data-k="keycolor" type="color" value="${c.key.color}"></label><div class="row end"><button data-do="pick" aria-pressed="${picking}">Pick from picture</button></div></div>
+    ${range('key-tol', 'How much to remove', 1, 100, 1, c.key.tol, c.key.tol)}${range('key-soft', 'Soft edges', 0, 100, 1, c.key.soft, c.key.soft)}${range('key-spill', 'Clean up coloured edges', 0, 100, 1, c.key.spill, c.key.spill)}<p class="note">${picking ? 'Click the background on the preview.' : 'If parts of the person vanish, remove less. If the background still shows, remove more. An evenly lit screen works best.'}</p>`}`,
 };
+const TOPTABS = ['Place', 'Green screen', 'Trim', 'Crop', 'Speed', 'Audio', 'Effects', 'Colour'], MAINTABS = ['Trim', 'Crop', 'Speed', 'Audio', 'Transition', 'Effects', 'Colour', 'Frame'];
+// Green screen: read the colour straight from the footage, before any adjustments.
+let picking = false;
+function footage(c) { const p = isTop(c) ? topPlayer(c) : P[cur], im = shows(p, c), src = sources.get(c.src); if (!im) return null; const cv = document.createElement('canvas'); cv.width = 160; cv.height = Math.max(2, Math.round(160 * src.h / src.w)); const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, cv.width, cv.height); return g; }
+const hexOf = d => { const n = d.length / 4, s = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) for (let k = 0; k < 3; k++) s[k] += d[i + k] / n; return '#' + s.map(v => Math.round(v).toString(16).padStart(2, '0')).join(''); };
+function findScreen(c) { // the more colourful of the two top corners
+  const g = footage(c); if (!g) return; const W = g.canvas.width, best = [3, W - 15].map(x => hexOf(g.getImageData(x, 3, 12, 12).data)).map(h => [h, Math.max(...[1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16))) - Math.min(...[1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)))]).sort((a, b) => b[1] - a[1])[0];
+  c.key.color = best[0]; if (best[1] < 40) toast('The corners of this clip aren’t a strong colour. Use Pick from picture to choose the background.', 6000);
+}
+function pickColour(x, y) {
+  picking = false; $('stage').classList.remove('picking'); const c = clip(); if (!c) return refresh();
+  const k = Math.min(1, 1280 / Math.max(view.width, view.height)), cv = document.createElement('canvas'); cv.width = view.width * k; cv.height = view.height * k; const src = sources.get(c.src), g = cv.getContext('2d', { willReadFrequently: true });
+  E.drawFrame(g, cv.width, cv.height, { ...S, texts: [] }, T, [], null, [{ c: { ...c, key: null, bri: 0, con: 0, sat: 0, warm: 0, look: 'none', fx: {}, opacity: 100, vfi: 0, vfo: 0, border: 0, shadow: false }, local: T - startOf(c), img: shows(topPlayer(c), c), iw: src.w, ih: src.h }]);
+  const d = g.getImageData(clamp(Math.round(x * cv.width) - 2, 0, cv.width - 5), clamp(Math.round(y * cv.height) - 2, 0, cv.height - 5), 5, 5).data; c.key.color = hexOf(d); commit();
+}
 function speedNote() { const c = clip(), n = $('speednote'); if (!n || !c) return; n.textContent = `${(c.out - c.in).toFixed(1)} s of footage plays in ${clipLen(c).toFixed(1)} s.` + (c.speed < .5 ? ' Footage filmed at 60 or 120 frames a second looks smoothest this slow.' : ''); if (document.activeElement !== $('f-len')) $('f-len').value = clipLen(c).toFixed(2); }
 function panel() {
-  const x = item(), el = $('panel'), focus = document.activeElement?.id; let h = '';
+  const x = item(), el = $('panel'); if (x && clip()) { const ok = sel.type === 'overlays' ? TOPTABS : MAINTABS; if (!ok.includes(tab)) tab = ok[0]; }
+  const focus = document.activeElement?.id; let h = '';
   if (!S.clips.length) h = '<p class="name">Nothing to edit yet</p><p class="note">Settings for the clip you select appear here.</p>';
   else if (!x) h = `<p class="name">Whole video</p>${frameTab()}<p class="note">Select a clip, some text or music on the timeline to change it.</p>`;
-  else if (sel.type === 'clips') h = `<p class="name">${esc(sources.get(x.src).name)}</p><div class="tabs" role="tablist">${Object.keys(TABS).map(t => `<button role="tab" id="tab-${t}" data-tab="${t}" aria-selected="${t === tab}">${t}</button>`).join('')}</div>${TABS[tab](x)}`;
+  else if (sel.type !== 'audio' && sel.type !== 'texts') h = `<p class="name">${esc(sources.get(x.src).name)}</p><div class="tabs" role="tablist">${(sel.type === 'overlays' ? TOPTABS : MAINTABS).map(t => `<button role="tab" id="tab-${t}" data-tab="${t}" aria-selected="${t === tab}">${t}</button>`).join('')}</div>${TABS[tab](x)}`;
   else if (sel.type === 'audio') h = `<p class="name">${esc(sources.get(x.src).name)}</p>${sound(x)}${inout(x)}<p class="note">Drag it along the timeline to change when it starts. Sound past the end of the last clip is left out.</p>`;
   else h = `<p class="name">${x.cl ? 'Caption' : 'Text'}</p><label>Words<textarea id="f-text" data-k="text" rows="2">${esc(x.text)}</textarea></label>${range('size', 'Size', 2, 60, .5, x.size, Math.round(x.size))}
     <div class="two">${choose('font', 'Typeface', [['Barlow', 'Barlow'], ['Anton', 'Anton'], ['Playfair Display', 'Playfair'], ['Permanent Marker', 'Marker']], x.font)}${choose('style', 'Style', [['plain', 'Plain'], ['shadow', 'Shadow'], ['outline', 'Outline'], ['box', 'Box']], x.style)}</div>
@@ -538,7 +609,7 @@ function panel() {
 // Shows each look on the current picture.
 let looksWait = 0;
 function looksSoon() { if (tab !== 'Effects' || looksWait) return; looksWait = setTimeout(() => {
-  looksWait = 0; const c = clip(); if (!c || playing) return; const p = P.find(q => shows(q, c)); if (!p) return; const src = sources.get(c.src), cv = document.createElement('canvas'); cv.width = 96; cv.height = 54;
+  looksWait = 0; const c = clip(); if (!c || playing) return; const p = [...P, ...TP.values()].find(q => shows(q, c)); if (!p) return; const src = sources.get(c.src), cv = document.createElement('canvas'); cv.width = 96; cv.height = 54;
   const k = Math.max(96 / src.w, 54 / src.h); cv.getContext('2d').drawImage(shows(p, c), (96 - src.w * k) / 2, (54 - src.h * k) / 2, src.w * k, src.h * k);
   for (const el of $('panel').querySelectorAll('[data-look]')) el.getContext('2d').drawImage(E.process(cv, 96, 54, { ...E.CLIP, look: el.dataset.look }, 0), 0, 0);
 }, 60); }
@@ -548,10 +619,11 @@ $('panel').addEventListener('input', e => {
   const k = e.target.dataset.k, x = item(); if (!k || ['tin', 'tout', 'len'].includes(k)) return;
   const v = e.target.type === 'checkbox' ? e.target.checked : e.target.type === 'range' ? +e.target.value : e.target.value;
   if (k === 'ratio' || k === 'bg') S[k] = v; else if (!x) return;
+  else if (k === 'keyon') { x.key.on = v; if (v) findScreen(x); } else if (k === 'keycolor') x.key.color = v; else if (k.startsWith('key-')) x.key[k.slice(4)] = v;
   else if (k === 'capall') { capAll = v; return; } else if (k === 'trdur') x.tr.dur = v; else if (k.startsWith('fx-')) x.fx[k.slice(3)] = v;
   else if (k === 'speedlog') { const near = [.1, .25, .5, 1, 2, 4, 8].find(s => Math.abs(Math.log2(s) - v) < .06); setSpeed(x, near || 2 ** v); } else x[k] = v;
   if (STYLE.includes(k)) shareStyle(x);
-  const o = $('o-' + k); if (o) o.textContent = k === 'speedlog' ? times(x.speed) : k.startsWith('fx-') ? Math.round(v) : SHOW[k](v);
+  const o = $('o-' + k); if (o) o.textContent = k === 'speedlog' ? times(x.speed) : /^(fx|key)-/.test(k) ? Math.round(v) : SHOW[k](v);
   if (k === 'font' || k === 'text') E.loadFonts(S).then(draw);
   timeline(); speedNote(); if (!playing) draw();
 });
@@ -569,6 +641,7 @@ $('panel').addEventListener('change', e => {
 function setSpeed(c, v) {
   const inside = within(c), start = startOf(c), k = inside ? (T - start) * c.speed : 0; c.speed = clamp(v, .1, 8);
   for (const f of ['fi', 'fo', 'vfi', 'vfo']) c[f] = Math.min(c[f], clipLen(c));
+  if (isTop(c)) return; // the main video keeps its place
   if (inside) { T = startOf(c) + k / c.speed; if (S.clips[pi] === c) P[cur].v.playbackRate = c.speed; }
   T = Math.min(T, total());
 }
@@ -581,22 +654,30 @@ function turn(c, d) { // the crop box turns with the picture
   [c.fh, c.fv] = [c.fv, c.fh]; cropRatio = 'free';
 }
 const PACT = {
-  inhere: c => { if (!within(c)) return toast('Move the playhead over this clip first'); const k = T - startOf(c); if (still(c)) c.out = Math.max(MIN, c.out - k); else c.in = clamp(c.in + k * c.speed, 0, c.out - MIN * c.speed); T = startOf(c); },
+  inhere: c => { if (!within(c)) return toast('Move the playhead over this clip first'); const k = Math.min(T - startOf(c), clipLen(c) - MIN); if (isTop(c)) c.start += k; if (still(c)) c.out = Math.max(MIN, c.out - k); else c.in = clamp(c.in + k * c.speed, 0, c.out - MIN * c.speed); T = startOf(c); },
   outhere: c => { if (!within(c)) return toast('Move the playhead over this clip first'); c.out = clamp(c.in + (T - startOf(c)) * c.speed, c.in + MIN * c.speed, c.out); T = startOf(c) + clipLen(c) - .001; },
   whole: c => { c.in = 0; c.out = sources.get(c.src).dur; }, left: c => turn(c, -90), right: c => turn(c, 90),
   fh: c => { c.fh = !c.fh; c.crop.x = 1 - c.crop.x - c.crop.w; }, fv: c => { c.fv = !c.fv; c.crop.y = 1 - c.crop.y - c.crop.h; },
   uncrop: c => { c.crop = { ...E.CLIP.crop }; c.rot = 0; c.fh = c.fv = false; cropRatio = 'free'; },
   uncolour: c => { c.bri = c.con = c.sat = c.warm = 0; }, allcolour: c => { for (const o of S.clips) for (const k of ['bri', 'con', 'sat', 'warm']) o[k] = c[k]; toast('Colour copied to every clip', 1800); },
+  forward: c => { const i = S.overlays.indexOf(c), l = S.overlays; if (i < l.length - 1) [l[i], l[i + 1]] = [l[i + 1], l[i]]; }, back: c => { const i = S.overlays.indexOf(c), l = S.overlays; if (i > 0) [l[i], l[i - 1]] = [l[i - 1], l[i]]; },
+  lift: c => {
+    if (S.clips.length < 2) return toast('An overlay needs a main video under it. Add another clip first.');
+    const start = startOf(c), i = S.clips.indexOf(c); S.clips.splice(i, 1); const o = { ...structuredClone(E.OVERLAY), ...structuredClone(c), start: Math.min(start, Math.max(0, total() - 1)) }; corner(o, 'br'); S.overlays.push(o); sel = { type: 'overlays', id: o.id }; tab = 'Place'; T = o.start;
+  },
+  settle: o => { const i = at(T).i, c = { ...structuredClone(E.CLIP), ...structuredClone(o), fit: 'fit' }; for (const k of Object.keys(E.OVERLAY)) if (!(k in E.CLIP)) delete c[k]; S.overlays.splice(S.overlays.indexOf(o), 1); S.clips.splice(i + 1, 0, c); sel = { type: 'clips', id: c.id }; T = startOf(c); },
   alltr: c => { for (const o of S.clips.slice(1)) o.tr = { ...c.tr }; toast('Transition used between every clip', 1800); },
   nofx: c => { c.look = 'none'; c.fx = {}; c.move = 'none'; }, allfx: c => { for (const o of S.clips) { o.look = c.look; o.lookAmt = c.lookAmt; o.fx = { ...c.fx }; } toast('Look and effects copied to every clip', 1800); },
   nocaps: () => { S.texts = S.texts.filter(x => !x.cl); sel = null; },
-  clear: () => { S = { ratio: 'auto', bg: 'black', clips: [], audio: [], texts: [] }; sel = null; T = 0; toast('Cleared. Undo brings it back.'); },
+  clear: () => { S = { ratio: 'auto', bg: 'black', clips: [], overlays: [], audio: [], texts: [] }; sel = null; T = 0; toast('Cleared. Undo brings it back.'); },
 };
 $('panel').addEventListener('click', e => {
   const b = e.target.closest('button'), c = item(); if (!b) return; const d = b.dataset;
   if (d.tab) { pause(); tab = d.tab; select(sel.type, sel.id); return; }
   pause();
   if (d.do === 'reverse') return reverseClip(c);
+  if (d.do === 'pick') { picking = !picking; $('stage').classList.toggle('picking', picking); return panel(); }
+  if (d.set === 'corner') corner(c, d.v); if (d.set === 'shape') c.shape = d.v;
   if (d.fx) { if (c.fx[d.fx]) delete c.fx[d.fx]; else c.fx[d.fx] = { mirror: 100, shake: 40, blur: 35 }[d.fx] || 50; }
   if (d.set === 'look' || d.set === 'move') c[d.set] = d.v; if (d.set === 'hold') c.out = c.in + +d.v;
   if (d.set === 'tr') { c.tr.type = d.v; commit(); const i = S.clips.indexOf(c); return seek(d.v === 'none' ? startOf(c) : startOf(c) + E.trLen(S, i) * .5); }
@@ -617,9 +698,10 @@ async function reverseClip(c) {
 }
 
 function refresh() {
+  dropTops(); if (picking && tab !== 'Green screen') { picking = false; $('stage').classList.remove('picking'); }
   const has = S.clips.length > 0; $('empty').hidden = has; $('frame').hidden = !has;
   $('undo').disabled = hi === 0; $('redo').disabled = hi >= hist.length - 1;
-  for (const k of ['export', 'play', 'split', 'addtext', 'saveframe', 'addmusic', 'freeze', 'captions']) $(k).disabled = !has; $('dup').disabled = $('del').disabled = !item();
+  for (const k of ['export', 'play', 'split', 'addtext', 'saveframe', 'addmusic', 'addtop', 'freeze', 'captions']) $(k).disabled = !has; $('dup').disabled = $('del').disabled = !item();
   panel(); timeline(); E.loadFonts(S).then(() => { if (!playing) draw(); });
 }
 
@@ -672,8 +754,8 @@ function toLines(words, max) {
 let speech = null;
 // The project's sound as the speech model wants it: 16 kHz, one channel.
 async function spokenSound(from, signal) {
-  const mute = l => l.map(x => ({ ...x, mute: true })), P2 = structuredClone(S); if (from === 'clips') P2.audio = mute(P2.audio); if (from === 'audio') P2.clips = mute(P2.clips);
-  for (const x of [...P2.clips, ...P2.audio]) { x.fi = x.fo = 0; if (!x.mute) x.vol = Math.max(.5, x.vol); }
+  const mute = l => l.map(x => ({ ...x, mute: true })), P2 = structuredClone(S); if (from === 'clips') P2.audio = mute(P2.audio); if (from === 'audio') { P2.clips = mute(P2.clips); P2.overlays = mute(P2.overlays); }
+  for (const x of [...P2.clips, ...P2.overlays, ...P2.audio]) { x.fi = x.fo = 0; if (!x.mute) x.vol = Math.max(.5, x.vol); }
   const mix = new E.Mixer(P2, sources); if (mix.silent) return null;
   const out = new Float32Array(Math.ceil(total() * 16000)); let n = 0;
   for (let b; (b = await mix.next(48000));) { if (signal.aborted) { mix.stop(); throw new DOMException('Cancelled', 'AbortError'); } const l = b.getChannelData(0), r = b.getChannelData(1); for (let i = 0; i + 2 < l.length; i += 3) out[n++] = (l[i] + r[i] + l[i + 1] + r[i + 1] + l[i + 2] + r[i + 2]) / 6; await E.breathe(); }
@@ -720,7 +802,7 @@ const mb = b => b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + ' KB' : b < 1e9 ? (
 function exportOpts() { const [W, H] = E.outputSize(S, sources, +$('xsize').value), fps = +$('xfps').value; return { format: $('xformat').value, W, H, fps, bitrate: E.videoBitrate(W, H, fps, $('xq').value) }; }
 function openExport() {
   pause(); show('setup');
-  const own = E.outputSize(S, sources), short = Math.min(...own), srcFps = Math.max(0, ...S.clips.map(c => sources.get(c.src).fps)) || 30, match = [24, 25, 30, 50, 60].reduce((a, b) => Math.abs(b - srcFps) < Math.abs(a - srcFps) ? b : a), keep = $('xsize').value;
+  const own = E.outputSize(S, sources), short = Math.min(...own), srcFps = Math.max(0, ...[...S.clips, ...S.overlays].map(c => sources.get(c.src).fps)) || 30, match = [24, 25, 30, 50, 60].reduce((a, b) => Math.abs(b - srcFps) < Math.abs(a - srcFps) ? b : a), keep = $('xsize').value;
   $('xsize').innerHTML = `<option value="0">Full size, ${own.join(' × ')}</option>` + [2160, 1440, 1080, 720, 480].filter(v => v < short).map(v => `<option value="${v}">${v}p, ${E.outputSize(S, sources, v).join(' × ')}</option>`).join('');
   if ([...$('xsize').options].some(o => o.value === keep)) $('xsize').value = keep;
   $('xfps').innerHTML = [match, ...[24, 30, 60].filter(f => f !== match)].map((f, i) => `<option value="${f}">${f} a second${i ? '' : ', like your clips'}</option>`).join('');
@@ -730,7 +812,7 @@ let infoRun = 0;
 async function info() {
   const o = exportOpts(), run = ++infoRun, n = $('xinfo'); n.className = ''; n.textContent = `${fmt(total(), false)} long, about ${mb((o.bitrate + 192000) / 8 * total())}`;
   const c = await E.codecs(o.format, o.W, o.H, o.fps, o.bitrate); if (run !== infoRun) return;
-  const loud = S.clips.some(x => sources.get(x.src).a && !x.mute) || S.audio.length;
+  const loud = [...S.clips, ...S.overlays].some(x => sources.get(x.src).a && !x.mute) || S.audio.length;
   $('xgo').disabled = !c.video || (loud && !c.audio);
   if (!c.video) { n.className = 'warn'; n.textContent = 'This browser can’t write this format at this size. Try the other format or a smaller size.'; }
   else if (loud && !c.audio) { n.className = 'warn'; n.textContent = 'This browser can’t write sound in this format. Try the other format.'; }

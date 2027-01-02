@@ -1,10 +1,12 @@
 // Engine: everything that turns a project into pictures and sound.
 // The live preview and the exporter both draw through drawFrame(), so they match.
 //
-// Project: {ratio, bg, clips:[...], audio:[...], texts:[...]}
+// Project: {ratio, bg, clips:[...], overlays:[...], audio:[...], texts:[...]}
 // Clip:    {id, src, in, out, speed, pitch, vol, mute, fi, fo, crop:{x,y,w,h}, rot, fh, fv,
 //           fit, bri, con, sat, warm, vfi, vfo, tr:{type,dur}, move, moveAmt, look, lookAmt, fx:{name:0-100}, rev}
 //           in/out are seconds in the source file. tr is the transition from the clip before; the two overlap by its length.
+// Overlay: everything a clip has except tr, plus {start, x, y, size, opacity, shape, border, edge, shadow, key:{on,color,tol,soft,spill}}
+//          x, y is its middle as a fraction of the frame; size 100 just fits inside it. Later overlays sit on top.
 // Audio:   {id, src, start, in, out, vol, mute, fi, fo}
 // Text:    {id, text, start, end, x, y, size, color, style, font, anim}
 //          A caption also has cl, a, b: the clip it belongs to and its place in that source, so it follows edits.
@@ -20,9 +22,11 @@ const Engine = (() => {
 
   const CLIP = { speed: 1, pitch: true, vol: 1, mute: false, fi: 0, fo: 0, crop: { x: 0, y: 0, w: 1, h: 1 }, rot: 0, fh: false, fv: false, fit: 'fit', bri: 0, con: 0, sat: 0, warm: 0, vfi: 0, vfo: 0,
     tr: { type: 'none', dur: .8 }, move: 'none', moveAmt: 15, look: 'none', lookAmt: 100, fx: {}, rev: null };
+  const OVERLAY = { ...CLIP, start: 0, x: .5, y: .5, size: 35, opacity: 100, shape: 'rect', border: 0, edge: '#ffffff', shadow: true, key: { on: false, color: '#00b140', tol: 35, soft: 20, spill: 60 } };
   // Fills in settings that a project saved by an older version lacks.
   function tidy(S) {
     S.clips = S.clips.map(c => ({ ...structuredClone(CLIP), ...c }));
+    S.overlays = (S.overlays || []).map(o => ({ ...structuredClone(OVERLAY), ...o }));
     for (const x of S.texts) { x.anim ??= x.fade ? 'fade' : 'none'; delete x.fade; }
     return S;
   }
@@ -61,10 +65,12 @@ const Engine = (() => {
   const VERT = 'attribute vec2 a;varying vec2 v;uniform float flip;void main(){v=vec2(a.x,mix(a.y,1.-a.y,flip));gl_Position=vec4(a*2.-1.,0.,1.);}';
   const GAUSS = `precision highp float;varying vec2 v;uniform sampler2D t;uniform vec2 d;
     void main(){vec3 c=vec3(0.);float w=0.;for(int i=-8;i<=8;i++){float k=exp(-float(i*i)/32.);c+=texture2D(t,v+d*float(i)).rgb*k;w+=k;}gl_FragColor=vec4(c/w,1.);}`;
-  const FINAL = `precision highp float;varying vec2 v;uniform sampler2D t,b,g;uniform float asp,tm,f[12];uniform vec4 k,la;uniform vec3 ls,lh;
+  const FINAL = `precision highp float;varying vec2 v;uniform sampler2D t,b,g;uniform float asp,tm,f[12];uniform vec4 k,la;uniform vec3 ls,lh,kc;uniform vec4 kp;
     float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
     vec3 px(vec2 u){u=clamp(u,0.,1.);return f[0]>0.?texture2D(b,u).rgb:texture2D(t,u).rgb;}
     float lum(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
+    vec2 chroma(vec3 c){return vec2(dot(c,vec3(-.1146,-.3854,.5)),dot(c,vec3(.5,-.4542,-.0458)));}
+    float away(vec2 u){return distance(chroma(texture2D(t,clamp(u,0.,1.)).rgb),chroma(kc));}
     void main(){
       vec2 u=v,d=vec2(1./(asp*720.),1./720.);float ca=0.;
       if(f[9]>0.)u.x=u.x<.5?u.x:1.-u.x;
@@ -72,6 +78,12 @@ const Engine = (() => {
       if(f[6]>0.){float st=floor(tm*12.),y=floor(u.y*22.);u.x+=(h(vec2(y,st))-.5)*step(1.-.45*f[6],h(vec2(y+9.,st)))*.22*f[6];ca+=f[6]*.014*(.3+h(vec2(st,2.)));}
       if(f[7]>0.){u.x+=(sin(u.y*38.+tm*7.)*.0013+(h(vec2(floor(u.y*240.),floor(tm*24.)))-.5)*.004)*f[7];ca+=.0045*f[7];}
       vec3 c=ca>0.?vec3(px(u+vec2(ca,0.)).r,px(u).g,px(u-vec2(ca,0.)).b):px(u);
+      float al=texture2D(t,u).a;
+      if(kp.x>0.){ // green screen: how far is this colour from the one to remove, averaged over its neighbours for a clean edge
+        vec2 e=d*.7;float q=away(u)*.4+(away(u+vec2(e.x,0.))+away(u-vec2(e.x,0.))+away(u+vec2(0.,e.y))+away(u-vec2(0.,e.y)))*.15;
+        al*=smoothstep(kp.y,kp.y+kp.z,q);
+        vec2 cc=chroma(c),n=normalize(chroma(kc)+1e-5);float w=max(0.,dot(cc,n))*kp.w*(1.-smoothstep(kp.y+kp.z,kp.y+kp.z+.3,away(u)));cc-=n*w; // takes the reflected tint off edges
+        float y=lum(c);c=vec3(y+1.5748*cc.y,y-.1873*cc.x-.4681*cc.y,y+1.8556*cc.x);}
       if(f[2]>0.){vec3 n=px(u+vec2(d.x,0.))+px(u-vec2(d.x,0.))+px(u+vec2(0.,d.y))+px(u-vec2(0.,d.y));c+=(c-n*.25)*f[2]*3.;}
       if(f[10]>0.){vec2 e=d*1.4;float x=lum(px(u+vec2(e.x,0.)))-lum(px(u-vec2(e.x,0.))),y=lum(px(u+vec2(0.,e.y)))-lum(px(u-vec2(0.,e.y)));
         float L=mix(12.,4.,f[10]);c=mix(c,floor(c*L+.5)/L,min(1.,f[10]*2.));c*=1.-smoothstep(.08,.28,length(vec2(x,y)))*min(1.,f[10]*1.6);}
@@ -87,7 +99,7 @@ const Engine = (() => {
       if(f[7]>0.){c=mix(vec3(lum(c)),c,1.-.25*f[7]);c*=1.-.16*f[7]*(.5+.5*sin(v.y*1500.));c+=.03*f[7];}
       float gr=f[4]+.35*f[8]+.3*f[7];if(gr>0.)c+=(h(floor(v*vec2(540.*asp,540.))+mod(floor(tm*24.),97.)*vec2(1.7,3.1))-.5)*.34*gr;
       float vg=max(f[3],.5*f[8]);if(vg>0.)c*=1.-vg*.95*smoothstep(.32,.78,length(v-.5));
-      gl_FragColor=vec4(clamp(c,0.,1.),texture2D(t,u).a);}`;
+      gl_FragColor=vec4(clamp(c,0.,1.),al);}`;
   let G = null; // {gl, canvas, gauss, final, tex, blur}
   function initGL() {
     if (G) return G.gl && !G.gl.isContextLost() ? G : null;
@@ -118,7 +130,7 @@ const Engine = (() => {
     for (const [from, to, dx, dy] of [[0, 1, step / W, 0], [1, 2, 0, step / H]]) { gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.t[to], 0); gl.bindTexture(gl.TEXTURE_2D, s.t[from]); gl.uniform2f(gauss.u('d'), dx, dy); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); return s.t[2];
   }
-  const shaded = c => c.bri || c.con || c.sat || c.warm || c.look !== 'none' || SHADER_FX.some(k => c.fx[k]);
+  const shaded = c => c.key?.on || c.bri || c.con || c.sat || c.warm || c.look !== 'none' || SHADER_FX.some(k => c.fx[k]);
   // Runs colour, look and effects over a canvas. Returns the canvas holding the result.
   function process(img, w, h, c, local) {
     if (!initGL()) return img;
@@ -134,6 +146,8 @@ const Engine = (() => {
     gl.uniform1f(final.u('flip'), 1); gl.uniform1f(final.u('asp'), w / h); gl.uniform1f(final.u('tm'), local); gl.uniform1fv(final.u('f'), f);
     gl.uniform4f(final.u('k'), c.bri / 100, c.con / 100, c.sat / 100, c.warm / 100);
     gl.uniform4f(final.u('la'), on ? L[1] : 1, on ? L[2] : 1, on ? L[3] : 0, on ? c.lookAmt / 100 : 0); gl.uniform3fv(final.u('ls'), on ? L[4] : [0, 0, 0]); gl.uniform3fv(final.u('lh'), on ? L[5] : [0, 0, 0]);
+    const q = c.key?.on ? c.key : null, hex = i => q ? parseInt(q.color.slice(i, i + 2), 16) / 255 : 0;
+    gl.uniform3f(final.u('kc'), hex(1), hex(3), hex(5)); gl.uniform4f(final.u('kp'), q ? 1 : 0, q ? .02 + q.tol / 100 * .42 : 0, q ? .01 + q.soft / 100 * .25 : 0, q ? q.spill / 100 : 0);
     gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     return canvas;
   }
@@ -193,6 +207,23 @@ const Engine = (() => {
     if (f < 1) { ctx.fillStyle = `rgba(0,0,0,${1 - f})`; ctx.fillRect(0, 0, W, H); }
   }
 
+  // Size of an overlay in a W×H frame.
+  function overlayBox(W, H, o, src) {
+    const [cw, ch] = croppedSize(o, src), s = o.size / 100 * Math.min(W / cw, H / ch), w = Math.max(2, Math.round(cw * s)), h = Math.max(2, Math.round(ch * s)), d = Math.min(w, h);
+    return o.shape === 'circle' ? [d, d] : [w, h];
+  }
+  function paintOverlay(ctx, W, H, { c, local, img, iw, ih }) {
+    if (!img) return;
+    const [w, h] = overlayBox(W, H, c, { w: iw, h: ih }), cv = scratch('over', w, h), g = cv.getContext('2d'), m = Math.min(W, H);
+    const shape = () => { g.beginPath(); if (c.shape === 'circle') g.arc(w / 2, h / 2, w / 2, 0, 7); else if (c.shape === 'round') g.roundRect(0, 0, w, h, Math.min(w, h) * .1); else g.rect(0, 0, w, h); };
+    g.save(); g.imageSmoothingQuality = 'high'; shape(); g.clip(); place(g, w, h, img, iw, ih, c, local, true);
+    if (c.border) { shape(); g.strokeStyle = c.edge; g.lineWidth = c.border / 100 * m * .8; g.stroke(); }
+    g.restore();
+    ctx.save(); ctx.globalAlpha = c.opacity / 100 * fadeAt(local, clipLen(c), c.vfi, c.vfo);
+    if (c.shadow) { ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = m * .025; ctx.shadowOffsetY = m * .008; }
+    ctx.drawImage(cv, Math.round(c.x * W - w / 2), Math.round(c.y * H - h / 2)); ctx.restore();
+  }
+
   const TRANSITIONS = [['none', 'Straight cut'], ['fade', 'Crossfade'], ['black', 'Dip to black'], ['white', 'Flash white'], ['push', 'Push'], ['wipe', 'Wipe'], ['circle', 'Circle'], ['zoom', 'Zoom through']];
   // Mixes frame b over a. p runs 0 to 1.
   function blend(ctx, W, H, type, p, a, b) {
@@ -208,11 +239,13 @@ const Engine = (() => {
   }
 
   // Draws the finished frame at time t. layers holds one clip, or two while a transition runs (see paintClip).
-  function drawFrame(ctx, W, H, S, t, layers, mix) {
+  // tops are the overlays showing at that time, lowest first.
+  function drawFrame(ctx, W, H, S, t, layers, mix, tops = []) {
     if (layers.length > 1 && mix) {
       const two = layers.map((L, k) => { const cv = scratch('mix' + k, W, H); paintClip(cv.getContext('2d'), W, H, S, L); return cv; });
       blend(ctx, W, H, mix.type, clamp(mix.p, 0, 1), two[0], two[1]);
     } else paintClip(ctx, W, H, S, layers[0] || {});
+    for (const L of tops) paintOverlay(ctx, W, H, L);
     for (const x of S.texts) if (t >= x.start && t < x.end) drawText(ctx, W, H, x, t);
   }
 
@@ -443,6 +476,7 @@ const Engine = (() => {
       const voice = (x, start, len, speed, pitch, xi = 0, xo = 0) => ({ x, xi, xo, src: sources.get(x.src), a: Math.round(start * SR), b: Math.min(this.end, Math.round((start + len) * SR)), speed, pitch });
       this.voices = [
         ...S.clips.map((c, i) => voice(c, at[i], clipLen(c), c.speed, c.pitch, trLen(S, i), trLen(S, i + 1))),
+        ...S.overlays.map(o => voice(o, o.start, clipLen(o), o.speed, o.pitch)),
         ...S.audio.map(x => voice(x, x.start, x.out - x.in, 1, true)),
       ].filter(v => v.src?.a && !v.x.mute && v.x.vol > 0);
     }
@@ -525,25 +559,34 @@ const Engine = (() => {
       await output.start();
       const frames = Math.max(1, Math.round(dur * fps)), at = starts(S);
       const from = at.map(t => Math.ceil(t * fps - 1e-6)), to = S.clips.map((c, i) => i === S.clips.length - 1 ? frames : Math.min(frames, Math.ceil((at[i] + clipLen(c)) * fps - 1e-6)));
-      // Hands out one decoded picture per output frame of clip i, from frame n on.
-      const feed = (i, n) => {
-        const c = S.clips[i], src = sources.get(c.src);
+      // Hands out one decoded picture per output frame for c, which starts at second t0, from frame n up to frame stopAt.
+      // zoom is output pixels per source pixel: nothing is decoded larger than needed.
+      const feed = (c, t0, n, stopAt, zoom) => {
+        const src = sources.get(c.src);
         if (isImage(src)) return (async function* () { for (;;) yield src.img; })();
-        const [cw, ch] = croppedSize(c, src), need = (c.fit === 'fill' ? Math.max : Math.min)(W / cw, H / ch) * (1 + (c.move === 'none' ? 0 : c.moveAmt / 100)); // decode no larger than needed
+        const need = zoom * (1 + (c.move === 'none' ? 0 : c.moveAmt / 100));
         const sink = new M.CanvasSink(src.v, { poolSize: 2, ...(need < 1 ? { width: Math.max(2, Math.ceil(src.w * need)) } : {}) });
-        const times = (function* () { for (let k = n; k < to[i]; k++) yield clamp(c.in + Math.max(0, k / fps - at[i]) * c.speed + 1e-4, src.first, Math.max(src.first, c.out - 1e-3)); })();
+        const times = (function* () { for (let k = n; k < stopAt; k++) yield clamp(c.in + Math.max(0, k / fps - t0) * c.speed + 1e-4, src.first, Math.max(src.first, c.out - 1e-3)); })();
         return (async function* () { let img = null; for await (const wc of sink.canvasesAtTimestamps(times)) { if (wc) img = wc.canvas; yield img; } })();
       };
+      const over = S.overlays.map(c => ({ c, from: Math.ceil(c.start * fps - 1e-6), to: Math.min(frames, Math.ceil((c.start + clipLen(c)) * fps - 1e-6)) }));
       const feeds = []; let lastYield = performance.now(), i = 0;
       for (let n = 0; n < frames; n++) {
         stop();
         while (i < S.clips.length - 1 && n >= to[i]) { feeds[i]?.return(); i++; }
         const t = n / fps, layers = [];
         for (const k of i + 1 < S.clips.length && n >= from[i + 1] ? [i, i + 1] : [i]) {
-          feeds[k] ||= feed(k, n); const img = (await feeds[k].next()).value;
-          layers.push({ c: S.clips[k], local: Math.max(0, t - at[k]), img, iw: img?.width, ih: img?.height });
+          const c = S.clips[k], [cw, ch] = croppedSize(c, sources.get(c.src));
+          feeds[k] ||= feed(c, at[k], n, to[k], (c.fit === 'fill' ? Math.max : Math.min)(W / cw, H / ch)); const img = (await feeds[k].next()).value;
+          layers.push({ c, local: Math.max(0, t - at[k]), img, iw: img?.width, ih: img?.height });
         }
-        drawFrame(ctx, W, H, S, t, layers, layers[1] && { type: layers[1].c.tr.type, p: (t - at[i + 1]) / trLen(S, i + 1) });
+        const tops = [];
+        for (const o of over) if (n >= o.from && n < o.to) {
+          const src = sources.get(o.c.src), [cw, ch] = croppedSize(o.c, src);
+          o.feed ||= feed(o.c, o.c.start, n, o.to, o.c.size / 100 * Math.min(W / cw, H / ch)); const img = (await o.feed.next()).value;
+          tops.push({ c: o.c, local: Math.max(0, t - o.c.start), img, iw: img?.width, ih: img?.height });
+        } else if (o.feed) { o.feed.return(); o.feed = null; }
+        drawFrame(ctx, W, H, S, t, layers, layers[1] && { type: layers[1].c.tr.type, p: (t - at[i + 1]) / trLen(S, i + 1) }, tops);
         // Keep the sound a little ahead of the picture.
         while (as && mixer.at / SR < t + .5) { const b = await mixer.next(SR / 2); if (!b) break; await as.add(b); }
         await vs.add(t, 1 / fps);
@@ -592,5 +635,5 @@ const Engine = (() => {
     } catch (e) { if (output.state !== 'finalized' && output.state !== 'canceled') await output.cancel().catch(() => {}); throw e; }
   }
 
-  return { CLIP, EFFECTS, LOOKS, MOVES, TRANSITIONS, ANIMS, tidy, trLen, isImage, process, soundGain, reverse, breathe, SR, PEAKS, clamp, clipLen, total, starts, rotated, croppedSize, frameSize, outputSize, videoBitrate, drawFrame, layoutText, loadFonts, fadeAt, probe, makeThumbs, makePeaks, codecs, render, Mixer, stream };
+  return { CLIP, OVERLAY, overlayBox, EFFECTS, LOOKS, MOVES, TRANSITIONS, ANIMS, tidy, trLen, isImage, process, soundGain, reverse, breathe, SR, PEAKS, clamp, clipLen, total, starts, rotated, croppedSize, frameSize, outputSize, videoBitrate, drawFrame, layoutText, loadFonts, fadeAt, probe, makeThumbs, makePeaks, codecs, render, Mixer, stream };
 })();
