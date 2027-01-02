@@ -13,7 +13,7 @@ actions:
 feature_row:
   - title: "Football Game"
     excerpt: "A standalone HTML5 football game you can play straight in the browser."
-    url: "/Football Game/Football-Game.html"
+    url: "/Football-Game.html"
     btn_label: "Play Now"
     btn_class: "btn--primary"
   - title: "Cutting Room"
