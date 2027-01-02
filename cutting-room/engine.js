@@ -6,6 +6,9 @@
 //           fit, bri, con, sat, warm, vfi, vfo, tr:{type,dur}, move, moveAmt, look, lookAmt, fx:{name:0-100}, rev}
 //           in/out are seconds in the source file. tr is the transition from the clip before; the two overlap by its length.
 // Overlay: everything a clip has except tr, plus {start, x, y, size, opacity, shape, border, edge, shadow, key:{on,color,tol,soft,spill}}
+//          and {ang, cut:{pts:[[x,y]...], soft}, follow}. cut is an outline in the source picture; nothing outside it shows.
+//          follow sticks it to something in the main video: {path, src, w, h, dx, dy, k, da, turn, grow, t0, all} plus cl, on, a, b, start, len,
+//          which tie its place on the timeline to a clip. path names a list in paths: [source second, x, y, size, tilt] for each frame.
 //          x, y is its middle as a fraction of the frame; size 100 just fits inside it. Later overlays sit on top.
 // Audio:   {id, src, start, in, out, vol, mute, fi, fo}
 // Text:    {id, text, start, end, x, y, size, color, style, font, anim}
@@ -22,7 +25,8 @@ const Engine = (() => {
 
   const CLIP = { speed: 1, pitch: true, vol: 1, mute: false, fi: 0, fo: 0, crop: { x: 0, y: 0, w: 1, h: 1 }, rot: 0, fh: false, fv: false, fit: 'fit', bri: 0, con: 0, sat: 0, warm: 0, vfi: 0, vfo: 0,
     tr: { type: 'none', dur: .8 }, move: 'none', moveAmt: 15, look: 'none', lookAmt: 100, fx: {}, rev: null };
-  const OVERLAY = { ...CLIP, start: 0, x: .5, y: .5, size: 35, opacity: 100, shape: 'rect', border: 0, edge: '#ffffff', shadow: true, key: { on: false, color: '#00b140', tol: 35, soft: 20, spill: 60 } };
+  const OVERLAY = { ...CLIP, start: 0, x: .5, y: .5, size: 35, opacity: 100, shape: 'rect', border: 0, edge: '#ffffff', shadow: true, key: { on: false, color: '#00b140', tol: 35, soft: 20, spill: 60 }, ang: 0, cut: null, follow: null };
+  const paths = new Map(); // what Tracker found, by id. Kept out of the project so that undo stays light.
   // Fills in settings that a project saved by an older version lacks.
   function tidy(S) {
     S.clips = S.clips.map(c => ({ ...structuredClone(CLIP), ...c }));
@@ -184,6 +188,47 @@ const Engine = (() => {
     }
     ctx.restore();
   }
+  // Where place() puts the source picture in a W×H frame: its middle, its scale, and how it is turned.
+  function mapping(W, H, c, local, iw, ih, fill) {
+    const [rw, rh] = rotated(c) ? [ih, iw] : [iw, ih], r = c.crop, s = (fill ? Math.max : Math.min)(W / (r.w * rw), H / (r.h * rh)), dx = (W - r.w * rw * s) / 2, dy = (H - r.h * rh * s) / 2, m = motion(c, local);
+    const vw = W - 2 * (dx < 1 ? 0 : Math.round(dx)), vh = H - 2 * (dy < 1 ? 0 : Math.round(dy)), a = c.rot * Math.PI / 180, k = s * m.z, cos = Math.cos(a), sin = Math.sin(a), fx = c.fh ? -1 : 1, fy = c.fv ? -1 : 1;
+    const X = W / 2 + m.x * vw + m.z * (dx - r.x * rw * s + rw * s / 2 - W / 2), Y = H / 2 + m.y * vh + m.z * (dy - r.y * rh * s + rh * s / 2 - H / 2);
+    return { k, mirror: fx * fy,
+      vec: (x, y) => [fx * k * (x * cos - y * sin), fy * k * (x * sin + y * cos)], unvec: (x, y) => { x *= fx / k; y *= fy / k; return [x * cos + y * sin, y * cos - x * sin]; },
+      to(u, v) { const [x, y] = this.vec((u - .5) * iw, (v - .5) * ih); return [X + x, Y + y]; }, from(x, y) { const [u, v] = this.unvec(x - X, y - Y); return [u / iw + .5, v / ih + .5]; } };
+  }
+  // The tracked thing at one moment of its source, or null where it was not seen. A frame's position holds until the next frame.
+  function poseAt(path, t) {
+    if (!path?.length) return null; if (path.length === 1) return path[0];
+    let a = 0, b = path.length; while (a < b) { const m = a + b >> 1; if (path[m][0] <= t + 3e-4) a = m + 1; else b = m; }
+    const p = path[a - 1], n = path[a]; if (!p) return n[0] - t < .05 ? n : null; if (!n) return t - p[0] < .1 ? p : null;
+    const gap = n[0] - p[0]; if (gap < .12) return p; if (gap > 1) return t - p[0] < .1 ? p : null;
+    const k = (t - p[0]) / gap; return p.map((v, i) => v + (n[i] - v) * k); // hidden for a moment: carry straight on
+  }
+  // What an overlay follows, as it stands in the frame now. layers are the main clips showing (see paintClip); st is the exact source time, if known.
+  function target(W, H, f, layers) {
+    for (const L of layers) {
+      const c = L.c; if (!c) continue; let t = L.st ?? c.in + L.local * c.speed;
+      if (c.src !== f.src) { if (c.rev?.src !== f.src) continue; t = c.rev.a + c.rev.len - t - .017; }
+      const q = poseAt(paths.get(f.path), t); if (!q) continue;
+      const m = mapping(W, H, c, L.local, L.iw, L.ih, c.fit === 'fill'), [x, y] = m.to(q[1], q[2]), size = f.grow ? q[3] : 1, r = f.turn ? q[4] : 0;
+      return { x, y, unit: f.w * L.iw * size, m, r, ang: m.mirror * (c.rot * Math.PI / 180 + r) + (c.fv ? Math.PI : 0), q };
+    }
+    return null;
+  }
+  // Where an overlay sits right now: {x, y, size, ang}. null while the thing it follows is out of sight.
+  function placed(W, H, o, iw, ih, layers) {
+    const f = o.follow; if (!f) return o; const t = target(W, H, f, layers); if (!t) return null;
+    const [cw, ch] = croppedSize(o, { w: iw, h: ih }), c = Math.cos(t.r), s = Math.sin(t.r), [x, y] = t.m.vec((f.dx * c - f.dy * s) * t.unit, (f.dx * s + f.dy * c) * t.unit);
+    return { x: (t.x + x) / W, y: (t.y + y) / H, size: f.k * t.unit * t.m.k / cw / Math.min(W / cw, H / ch) * 100, ang: f.da + t.ang * 180 / Math.PI };
+  }
+  // Keeps an overlay at a chosen place relative to what it follows. Returns false if that can't be seen now.
+  function attach(W, H, o, iw, ih, layers, p) {
+    const f = o.follow, t = target(W, H, f, layers); if (!t) return false;
+    const [cw, ch] = croppedSize(o, { w: iw, h: ih }), [x, y] = t.m.unvec(p.x * W - t.x, p.y * H - t.y), c = Math.cos(t.r), s = Math.sin(t.r);
+    f.dx = (x * c + y * s) / t.unit; f.dy = (y * c - x * s) / t.unit; f.k = p.size / 100 * Math.min(W / cw, H / ch) * cw / (t.unit * t.m.k);
+    f.da = ((p.ang - t.ang * 180 / Math.PI) % 360 + 540) % 360 - 180; return true;
+  }
   const pads = {};
   function scratch(name, w, h) { const c = pads[name] ||= document.createElement('canvas'); c.width = Math.max(1, w); c.height = Math.max(1, h); return c; } // setting the size also clears it
 
@@ -212,16 +257,37 @@ const Engine = (() => {
     const [cw, ch] = croppedSize(o, src), s = o.size / 100 * Math.min(W / cw, H / ch), w = Math.max(2, Math.round(cw * s)), h = Math.max(2, Math.round(ch * s)), d = Math.min(w, h);
     return o.shape === 'circle' ? [d, d] : [w, h];
   }
-  function paintOverlay(ctx, W, H, { c, local, img, iw, ih }) {
+  // The part of a source picture inside a hand-drawn outline, as a picture of its own: solid inside, clear outside.
+  const cutouts = new WeakMap();
+  function cutout(cut, iw, ih) {
+    const key = cut.soft; let e = cutouts.get(cut); if (e?.key === key) return e.cv;
+    const k = Math.min(1, 1400 / Math.max(iw, ih)), w = Math.max(2, Math.round(iw * k)), h = Math.max(2, Math.round(ih * k)), cv = document.createElement('canvas'), g = cv.getContext('2d'), P = cut.pts.map(p => [p[0] * w, p[1] * h]), n = P.length;
+    cv.width = w; cv.height = h; const size = Math.sqrt(Math.abs(P.reduce((a, p, i) => { const q = P[(i + 1) % n]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2);
+    const line = off => { g.beginPath(); P.forEach((p, i) => { const q = P[(i + 1) % n], x = (p[0] + q[0]) / 2 + off, y = (p[1] + q[1]) / 2; i ? g.quadraticCurveTo(p[0] + off, p[1], x, y) : g.moveTo(x, y); }); const p = P[0], q = P[1 % n]; g.quadraticCurveTo(p[0] + off, p[1], (p[0] + q[0]) / 2 + off, (p[1] + q[1]) / 2); g.closePath(); };
+    if (cut.soft) { g.shadowColor = '#000'; g.shadowOffsetX = w * 3; g.shadowBlur = Math.max(.5, cut.soft / 100 * size * .22); line(-w * 3); } else line(0); // a shadow is the one soft edge every browser can draw
+    g.fill(); cutouts.set(cut, { key, cv }); return cv;
+  }
+  // at: where it goes, from placed().
+  function paintOverlay(ctx, W, H, { c, local, img, iw, ih }, at) {
     if (!img) return;
-    const [w, h] = overlayBox(W, H, c, { w: iw, h: ih }), cv = scratch('over', w, h), g = cv.getContext('2d'), m = Math.min(W, H);
-    const shape = () => { g.beginPath(); if (c.shape === 'circle') g.arc(w / 2, h / 2, w / 2, 0, 7); else if (c.shape === 'round') g.roundRect(0, 0, w, h, Math.min(w, h) * .1); else g.rect(0, 0, w, h); };
-    g.save(); g.imageSmoothingQuality = 'high'; shape(); g.clip(); place(g, w, h, img, iw, ih, c, local, true);
-    if (c.border) { shape(); g.strokeStyle = c.edge; g.lineWidth = c.border / 100 * m * .8; g.stroke(); }
+    const [w, h] = overlayBox(W, H, { ...c, size: at.size }, { w: iw, h: ih }), q = Math.min(1, 2 * Math.max(W, H) / Math.max(w, h)), pw = Math.max(2, Math.round(w * q)), ph = Math.max(2, Math.round(h * q)), cv = scratch('over', pw, ph), g = cv.getContext('2d'), m = Math.min(W, H);
+    const shape = () => { g.beginPath(); if (c.shape === 'circle') g.arc(pw / 2, ph / 2, pw / 2, 0, 7); else if (c.shape === 'round') g.roundRect(0, 0, pw, ph, Math.min(pw, ph) * .1); else g.rect(0, 0, pw, ph); };
+    g.save(); g.imageSmoothingQuality = 'high'; shape(); g.clip(); place(g, pw, ph, img, iw, ih, c, local, true);
+    if (c.cut) { g.globalCompositeOperation = 'destination-in'; place(g, pw, ph, cutout(c.cut, iw, ih), iw, ih, c, local, true, true); g.globalCompositeOperation = 'source-over'; }
+    const free = c.shape === 'free', line = c.border / 100 * m * (free ? .4 : .8) * q;
+    if (line && !free) { shape(); g.strokeStyle = c.edge; g.lineWidth = line; g.stroke(); }
     g.restore();
-    ctx.save(); ctx.globalAlpha = c.opacity / 100 * fadeAt(local, clipLen(c), c.vfi, c.vfo);
+    let out = cv, pad = 0;
+    if (line && free) { // an outline that follows the sticker's own shape: copies of its silhouette, spread round a ring
+      pad = Math.ceil(line) + 1; out = scratch('edge', pw + pad * 2, ph + pad * 2); const e = out.getContext('2d');
+      for (const d of [1, .5]) for (let i = 0; i < 28; i++) e.drawImage(cv, pad + Math.cos(i / 28 * 2 * Math.PI) * line * d, pad + Math.sin(i / 28 * 2 * Math.PI) * line * d);
+      e.globalCompositeOperation = 'source-in'; e.fillStyle = c.edge; e.fillRect(0, 0, out.width, out.height); e.globalCompositeOperation = 'source-over'; e.drawImage(cv, pad, pad);
+    }
+    ctx.save(); ctx.globalAlpha = c.opacity / 100 * fadeAt(local, clipLen(c), c.vfi, c.vfo); ctx.imageSmoothingQuality = 'high';
     if (c.shadow) { ctx.shadowColor = 'rgba(0,0,0,.45)'; ctx.shadowBlur = m * .025; ctx.shadowOffsetY = m * .008; }
-    ctx.drawImage(cv, Math.round(c.x * W - w / 2), Math.round(c.y * H - h / 2)); ctx.restore();
+    if (at.ang || c.follow) { ctx.translate(at.x * W, at.y * H); ctx.rotate(at.ang * Math.PI / 180); ctx.drawImage(out, -w / 2 - pad / q, -h / 2 - pad / q, w + 2 * pad / q, h + 2 * pad / q); }
+    else ctx.drawImage(out, Math.round(at.x * W - w / 2) - pad / q, Math.round(at.y * H - h / 2) - pad / q, w + 2 * pad / q, h + 2 * pad / q);
+    ctx.restore();
   }
 
   const TRANSITIONS = [['none', 'Straight cut'], ['fade', 'Crossfade'], ['black', 'Dip to black'], ['white', 'Flash white'], ['push', 'Push'], ['wipe', 'Wipe'], ['circle', 'Circle'], ['zoom', 'Zoom through']];
@@ -245,7 +311,7 @@ const Engine = (() => {
       const two = layers.map((L, k) => { const cv = scratch('mix' + k, W, H); paintClip(cv.getContext('2d'), W, H, S, L); return cv; });
       blend(ctx, W, H, mix.type, clamp(mix.p, 0, 1), two[0], two[1]);
     } else paintClip(ctx, W, H, S, layers[0] || {});
-    for (const L of tops) paintOverlay(ctx, W, H, L);
+    for (const L of tops) { const at = placed(W, H, L.c, L.iw, L.ih, layers); if (at) paintOverlay(ctx, W, H, L, at); }
     for (const x of S.texts) if (t >= x.start && t < x.end) drawText(ctx, W, H, x, t);
   }
 
@@ -300,8 +366,9 @@ const Engine = (() => {
       let img; try { img = await createImageBitmap(file, { imageOrientation: 'from-image' }); } catch { throw new Error('This browser can’t open this kind of picture. Save it as JPEG or PNG and try again.'); }
       const k = Math.min(1, 4096 / Math.max(img.width, img.height));
       if (k < 1) { const s = await createImageBitmap(img, { resizeWidth: Math.round(img.width * k), resizeHeight: Math.round(img.height * k), resizeQuality: 'high' }); img.close(); img = s; }
-      const th = document.createElement('canvas'); th.height = 96; th.width = Math.max(1, Math.round(96 * img.width / img.height)); th.getContext('2d').drawImage(img, 0, 0, th.width, 96);
-      return { file, name: file.name, kind: 'image', img, v: null, a: null, url: '', w: img.width, h: img.height, fps: 0, dur: 3600, first: 0, thumbs: [th], peaks: null };
+      const th = document.createElement('canvas'); th.height = 96; th.width = Math.max(1, Math.round(96 * img.width / img.height)); const tg = th.getContext('2d', { willReadFrequently: true }); tg.drawImage(img, 0, 0, th.width, 96);
+      const d = tg.getImageData(0, 0, th.width, 96).data; let clear = 0; for (let i = 3; i < d.length; i += 4) if (d[i] < 128) clear++; // see-through, so it is a sticker rather than a photo
+      return { file, name: file.name, kind: 'image', img, v: null, a: null, url: '', w: img.width, h: img.height, fps: 0, dur: 3600, first: 0, thumbs: [th], peaks: null, clear: clear > 20 };
     }
     const input = new M.Input({ formats: M.ALL_FORMATS, source: new M.BlobSource(file) });
     if (!await input.canRead().catch(() => false)) throw new Error('This file type can’t be read. Try MP4, MOV, WebM, MKV, MP3, WAV or M4A.');
@@ -583,7 +650,7 @@ const Engine = (() => {
         const tops = [];
         for (const o of over) if (n >= o.from && n < o.to) {
           const src = sources.get(o.c.src), [cw, ch] = croppedSize(o.c, src);
-          o.feed ||= feed(o.c, o.c.start, n, o.to, o.c.size / 100 * Math.min(W / cw, H / ch)); const img = (await o.feed.next()).value;
+          o.feed ||= feed(o.c, o.c.start, n, o.to, o.c.follow ? 1 : o.c.size / 100 * Math.min(W / cw, H / ch)); const img = (await o.feed.next()).value;
           tops.push({ c: o.c, local: Math.max(0, t - o.c.start), img, iw: img?.width, ih: img?.height });
         } else if (o.feed) { o.feed.return(); o.feed = null; }
         drawFrame(ctx, W, H, S, t, layers, layers[1] && { type: layers[1].c.tr.type, p: (t - at[i + 1]) / trLen(S, i + 1) }, tops);
@@ -635,5 +702,35 @@ const Engine = (() => {
     } catch (e) { if (output.state !== 'finalized' && output.state !== 'canceled') await output.cancel().catch(() => {}); throw e; }
   }
 
-  return { CLIP, OVERLAY, overlayBox, EFFECTS, LOOKS, MOVES, TRANSITIONS, ANIMS, tidy, trLen, isImage, process, soundGain, reverse, breathe, SR, PEAKS, clamp, clipLen, total, starts, rotated, croppedSize, frameSize, outputSize, videoBitrate, drawFrame, layoutText, loadFonts, fadeAt, probe, makeThumbs, makePeaks, codecs, render, Mixer, stream };
+  // Follows what is in a box through part of a video, both ways from second at.
+  // box: {x, y, w, h} as fractions of the source picture, x and y being its middle, plus s and r if it has already changed size or tilt.
+  // Resolves to {path, end, start}; end and start are the seconds at which it was lost, or null.
+  async function track(src, box, at, a, b, { progress = () => {}, signal } = {}) {
+    const M = MB(), want = 64 / Math.sqrt(box.w * box.h * src.h / src.w) / (box.s || 1), W = Math.round(Math.min(src.w, clamp(want, 320, 960))), H = Math.max(2, Math.round(W * src.h / src.w));
+    const sink = new M.CanvasSink(src.v, { width: W, height: H, fit: 'fill', poolSize: 1 }), read = document.createElement('canvas'), g = read.getContext('2d', { willReadFrequently: true }); read.width = W; read.height = H;
+    const pixels = cv => { g.drawImage(cv, 0, 0); return g.getImageData(0, 0, W, H); }, stop = () => { if (signal?.aborted) throw new DOMException('Cancelled', 'AbortError'); };
+    const begin = px => Tracker.start(px.data, W, H, { x: box.x * W, y: box.y * H, w: box.w * W, h: box.h * H, s: box.s, r: box.r, fps: src.fps }), point = (t, p) => [t, p.x / W, p.y / H, p.s, p.r], first = { x: box.x * W, y: box.y * H, s: box.s || 1, r: box.r || 0 };
+    const span = Math.max(.01, b - a); let done = 0, shown = performance.now(), end = null, start = null, px0 = null, t0 = at;
+    const tell = async (px, p) => {
+      if (performance.now() - shown < 60) return; shown = performance.now(); g.putImageData(px, 0, 0);
+      if (p) { g.save(); g.translate(p.x, p.y); g.rotate(p.r); g.strokeStyle = '#ff3b1f'; g.lineWidth = 2.5; const w = box.w * W * p.s, h = box.h * H * p.s; g.strokeRect(-w / 2, -h / 2, w, h); g.restore(); }
+      progress(clamp(done / span, 0, 1), read); await breathe(); stop();
+    };
+    const fwd = [], back = []; let next = null;
+    for await (const { canvas, timestamp: t } of sink.canvases(Math.max(src.first, at), Math.max(at + 1e-3, b))) {
+      stop(); const px = pixels(canvas);
+      if (!next) { next = begin(px); px0 = px; t0 = t; fwd.push(point(t, first)); if (!next) throw new Error('The box is mostly outside the picture. Move it back over what you want to follow.'); continue; }
+      const p = next(px.data); done = t - at; if (p?.stop) { end = fwd.at(-1)[0] + 1 / src.fps; break; } if (p) fwd.push(point(t, p)); await tell(px, p);
+    }
+    if (!px0) throw new Error('There is no picture at this moment to follow.');
+    done = b - at; next = begin(px0);
+    const run = clamp(Math.floor(1.2e8 / (W * H * 4)), 8, 60) / Math.max(1, src.fps); // video only decodes forwards, so going back takes it in short runs
+    for (let z = t0; z > a + 1e-3 && start === null; z -= run) {
+      const list = []; for await (const { canvas, timestamp: t } of sink.canvases(Math.max(src.first, a, z - run), z - 1e-4)) { stop(); if (t < z - 1e-4) list.push([t, pixels(canvas)]); }
+      for (const [t, px] of list.reverse()) { if (t >= (back.at(-1)?.[0] ?? t0) - 1e-4) continue; const p = next(px.data); done = b - t; if (p?.stop) { start = back.at(-1)?.[0] ?? t0; break; } if (p) back.push(point(t, p)); await tell(px, p); }
+    }
+    return { path: Tracker.smooth([...back.reverse(), ...fwd]), end, start, t0 };
+  }
+
+  return { CLIP, OVERLAY, paths, mapping, poseAt, placed, attach, track, overlayBox, EFFECTS, LOOKS, MOVES, TRANSITIONS, ANIMS, tidy, trLen, isImage, process, soundGain, reverse, breathe, SR, PEAKS, clamp, clipLen, total, starts, rotated, croppedSize, frameSize, outputSize, videoBitrate, drawFrame, layoutText, loadFonts, fadeAt, probe, makeThumbs, makePeaks, codecs, render, Mixer, stream };
 })();

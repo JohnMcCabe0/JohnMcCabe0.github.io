@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cutting room</title>
-<meta name="claude:search" content="A video editor that runs in the browser. Add clips, then trim, split, crop, rotate, slow down, speed up, adjust volume and fades, play clips backwards, add transitions, looks and effects, correct colour, layer videos picture-in-picture, remove a green screen, add photos, titles, automatic captions and music, and export an MP4 or WebM. Shows a preview, a settings panel and a timeline with filmstrips and waveforms on a neutral grey ground with vermilion accents. Also known as a movie maker, clip trimmer or video cutter.">
+<meta name="claude:search" content="A video editor that runs in the browser. Add clips, then trim, split, crop, rotate, slow down, speed up, adjust volume and fades, play clips backwards, add transitions, looks and effects, correct colour, layer videos picture-in-picture, remove a green screen, cut out a face, add stickers that follow a moving object, add photos, titles, automatic captions and music, and export an MP4 or WebM. Shows a preview, a settings panel and a timeline with filmstrips and waveforms on a neutral grey ground with vermilion accents. Also known as a movie maker, clip trimmer or video cutter.">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow:wght@500;600;700&family=Permanent+Marker&family=Playfair+Display&display=swap">
 <link rel="stylesheet" href="style.css">
@@ -44,6 +44,7 @@
     <button id="del" title="Delete (Del)"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Delete</button>
     <button id="freeze" title="Freeze this frame (F)"><svg viewBox="0 0 24 24"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.5 4.5 12 7l2.5-2.5M9.5 19.5 12 17l2.5 2.5"/></svg>Freeze</button>
     <button id="addtop" title="Put a video or photo on top of this one"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3z"/><path class="fill" d="M12 11h7v6h-7z"/></svg>Overlay</button>
+    <button id="addsticker" title="Add a sticker, an emoji or a cut-out"><svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 9 9c-5 0-9-4-9-9zM12 3l9 9M8 11v.5M8 15.5c2 1.5 4.5 1.5 6.5 0"/></svg>Sticker</button>
     <button id="addtext" title="Add text at the playhead (T)"><svg viewBox="0 0 24 24"><path d="M5 7V4h14v3M12 4v16M9 20h6"/></svg>Text</button>
     <button id="captions" title="Write captions from the speech (C)"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM7 11h4M14 11h3M7 15h7"/></svg>Captions</button>
     <button id="addmusic" title="Add music or a voice-over"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>Music</button>
@@ -87,6 +88,14 @@
     <p id="cinfo" class="note"></p>
     <div class="row end"><button type="button" id="cclose">Cancel</button><button type="button" id="cgo" class="main">Write captions</button></div>
   </div>
+  <div id="stickset" hidden>
+    <h2>Add a sticker</h2>
+    <div class="row"><button type="button" id="sphoto" class="main">Cut something out of a photo</button><button type="button" id="sfile">Use my own sticker</button></div>
+    <div id="objects" class="pickgrid"></div>
+    <div id="emoji" class="pickgrid small"></div>
+    <div class="two"><label>Any other emoji<input id="semoji" type="text" autocomplete="off"></label><div class="row end"><button type="button" id="sown">Add it</button></div></div>
+    <div class="row end"><button type="button" id="sclose">Cancel</button></div>
+  </div>
   <div id="working" hidden>
     <h2 id="xtitle">Exporting</h2>
     <canvas id="xview" width="480" height="270"></canvas>
@@ -103,6 +112,7 @@
 </dialog>
 
 <script src="mediabunny.js"></script>
+<script src="tracker.js"></script>
 <script src="engine.js"></script>
 <script src="app.js"></script>
 </body>

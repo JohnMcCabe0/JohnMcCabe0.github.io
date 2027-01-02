@@ -47,6 +47,7 @@ const idb = new Promise(ok => { try { const r = indexedDB.open('cutting-room', 1
 const dbDo = async (name, mode, fn) => { const db = await idb; if (!db) return undefined; return new Promise(ok => { try { const tx = db.transaction(name, mode), r = fn(tx.objectStore(name)); tx.oncomplete = () => ok(r.result); tx.onerror = tx.onabort = () => ok(undefined); } catch { ok(undefined); } }); };
 let storeTimer;
 function store() { clearTimeout(storeTimer); storeTimer = setTimeout(() => { if (!usesSample()) dbDo('state', 'readwrite', s => s.put(JSON.stringify(S), 'project')); }, 300); }
+const pathsIn = P => new Set((P.overlays || []).filter(o => o.follow).map(o => o.follow.path));
 const filesIn = P => new Set([...P.clips, ...(P.overlays || []), ...P.audio].flatMap(x => x.rev ? [x.src, x.rev.src] : [x.src]));
 const used = () => filesIn(S);
 const usesSample = () => [...used()].some(id => sources.get(id)?.sample);
@@ -69,7 +70,8 @@ async function importFiles(files, onTop) {
       if (src.kind === 'audio' && !S.clips.length) { sources.delete(id); bad.push(`${f.name}: add a video or photo first, then music to go with it.`); continue; }
       if (src.kind !== 'audio' && onTop && S.clips.length) {
         const start = total() - T > .5 ? T : 0, len = Math.min(src.kind === 'image' ? 4 : src.dur, total() - start);
-        last = { id: uid(), src: id, ...structuredClone(E.OVERLAY), start, in: 0, out: len, x: .5, y: .5 }; corner(last, 'br'); S.overlays.push(last); sel = { type: 'overlays', id: last.id }; tab = 'Place';
+        last = { id: uid(), src: id, ...structuredClone(E.OVERLAY), start, in: 0, out: len, x: .5, y: .5, fresh: true }; if (src.clear) Object.assign(last, { shape: 'free', shadow: false });
+        if (onTop === 'sticker') last.size = 30; else corner(last, 'br'); S.overlays.push(last); sel = { type: 'overlays', id: last.id }; tab = onTop === 'cut' ? 'Cut out' : 'Place'; lasso = onTop === 'cut';
       } else if (src.kind !== 'audio') {
         const mine = x => !sources.get(x.src)?.sample;
         if (S.clips.some(c => !mine(c))) { S.clips = S.clips.filter(mine); S.overlays = S.overlays.filter(mine); S.audio = S.audio.filter(mine); S.texts = S.texts.filter(x => !x.sample); T = 0; }
@@ -83,7 +85,7 @@ async function importFiles(files, onTop) {
     } catch (e) { bad.push(`${f.name}: ${e.message || e}`); }
   }
   if (added) { fitted = true; commit(); seek(sel.type === 'clips' ? E.starts(S)[S.clips.indexOf(last)] : T); }
-  bad.length ? toast(bad.join('\n'), 9000) : toast(added > 1 ? `Added ${added} files` : 'Added', 1500);
+  bad.length ? toast(bad.join('\n'), 9000) : lasso ? toast('Draw round the part you want to keep.', 6000) : toast(added > 1 ? `Added ${added} files` : 'Added', 1500);
 }
 // Puts an overlay in a corner, the middle, or over the whole frame.
 function corner(o, where) {
@@ -110,6 +112,7 @@ async function boot() {
     const P = JSON.parse(saved), ids = filesIn(P);
     if (P.clips.length) {
       for (const id of ids) { const f = await dbDo('files', 'readonly', s => s.get(id)); if (!f) throw new Error('missing file'); await addSource(id, f); }
+      for (const id of pathsIn(P)) { const p = await dbDo('files', 'readonly', s => s.get(id)); if (p) E.paths.set(id, p); ids.add(id); }
       S = E.tidy(P); hist = [JSON.stringify(S)]; refresh(); seek(0); toast('Picked up where you left off', 2500);
       const keys = await dbDo('files', 'readonly', s => s.getAllKeys());
       for (const k of keys || []) if (!ids.has(k)) dbDo('files', 'readwrite', s => s.delete(k));
@@ -131,6 +134,7 @@ function makePlayer() {
   v.style.cssText = 'position:fixed;width:2px;height:2px;opacity:0;pointer-events:none;left:0;top:0'; document.body.append(v);
   const settle = () => { p.busy = false; if (p.img) return; if (p.want !== p.sent) kick(p); else if (!playing) { draw(); looksSoon(); } };
   v.addEventListener('seeked', settle); v.addEventListener('loadeddata', settle);
+  if (v.requestVideoFrameCallback) { const see = (_, m) => { p.mt = m.mediaTime; v.requestVideoFrameCallback(see); }; v.requestVideoFrameCallback(see); } // the exact frame on show, so what follows it doesn't lag
   return p;
 }
 const P = [makePlayer(), makePlayer()];
@@ -165,7 +169,13 @@ function aim(p, c, time) {
   if (!p.busy || performance.now() - p.since > 1500) { if (Math.abs(p.v.currentTime - p.want) < .002 && p.v.readyState >= 2 && !p.v.seeking) { p.sent = p.want; if (!playing) draw(); } else kick(p); }
 }
 const shows = (p, c) => p.src !== c.src ? null : p.img || (p.v.readyState >= 2 ? p.v : null);
-const cropping = () => tab === 'Crop' && clip() && !playing;
+let lasso = false, aimBox = null; // drawing round something to cut it out; boxing something to follow
+const cropping = () => (tab === 'Crop' || lasso) && clip() && !playing;
+// The main clips showing now, as the engine wants them, and where an overlay sits among them.
+const mains = () => { const a = at(T), f = (p, c, start) => { const s = sources.get(c.src); return { c, local: Math.max(0, T - start), img: shows(p, c), iw: s.w, ih: s.h, st: playing && p.src === c.src && Math.abs(p.mt - p.v.currentTime) < .2 ? p.mt : undefined }; }; return a.c ? [f(P[cur], a.c, a.start), ...(a.n ? [f(P[1 - cur], a.n, a.nstart)] : [])] : []; };
+const frame = () => { const [W, H] = E.frameSize(S, sources), k = 1280 / Math.max(W, H); return [W * k, H * k]; };
+const spot = o => { const s = sources.get(o.src); return E.placed(...frame(), o, s.w, s.h, mains()); };
+function put(o, p) { const s = sources.get(o.src), { x, y, size, ang } = p; Object.assign(o, { x, y, size, ang }); if (o.follow) E.attach(...frame(), o, s.w, s.h, mains(), { x, y, size, ang }); }
 function seek(t) {
   T = clamp(t, 0, total()); if (playing) return pause();
   const a = at(T); moveHead(); if (!a.c) return draw();
@@ -183,14 +193,13 @@ function draw() {
   const a = at(T), raw = cropping() ? clip() : null, rs = raw && sources.get(raw.src);
   let [w, h] = raw ? (E.rotated(raw) ? [rs.h, rs.w] : [rs.w, rs.h]) : E.frameSize(S, sources);
   const k = Math.min(1, 1280 / Math.max(w, h)); w = Math.max(2, Math.round(w * k)); h = Math.max(2, Math.round(h * k));
-  let layers = [[P[cur], a.c, a.start], ...(a.n ? [[P[1 - cur], a.n, a.nstart]] : [])].filter(l => l[1] && (!raw || l[1] === raw))
-    .map(([p, c, start]) => ({ c, local: Math.max(0, T - start), img: shows(p, c), iw: sources.get(c.src).w, ih: sources.get(c.src).h }));
+  let layers = mains().filter(l => !raw || l.c === raw);
   const top = o => ({ c: o, local: Math.max(0, T - o.start), img: shows(topPlayer(o), o), iw: sources.get(o.src).w, ih: sources.get(o.src).h });
-  let tops = raw ? [] : topsAt(T).map(top); if (raw && isTop(raw)) layers = [top(raw)];
+  let tops = raw ? [] : topsAt(T).filter(o => !aimBox || o !== clip()).map(top); if (raw && isTop(raw)) layers = [top(raw)];
   const both = layers.length > 1; if (playing && both && layers[0].img && !layers[1].img) layers.pop();
   if (a.c && !(layers.every(l => l.img) && (playing || tops.every(l => l.img))) && view.width === w && view.height === h) { overlay(); return; } // hold the last picture while the next loads
   if (view.width !== w || view.height !== h) { view.width = w; view.height = h; fitStage(); }
-  if (raw) layers = layers.slice(0, 1).map(l => ({ ...l, c: { ...raw, crop: E.CLIP.crop, vfi: 0, vfo: 0, move: 'none', fx: {}, key: null } }));
+  if (raw) layers = layers.slice(0, 1).map(l => ({ ...l, c: { ...raw, crop: E.CLIP.crop, vfi: 0, vfo: 0, move: 'none', fx: {}, key: null, cut: null, follow: null } }));
   E.drawFrame(vctx, w, h, raw ? { ...S, texts: [] } : S, T, layers, layers.length > 1 && { type: a.n.tr.type, p: (T - a.nstart) / (a.start + clipLen(a.c) - a.nstart) }, tops);
   overlay();
 }
@@ -262,14 +271,18 @@ function tick(now) {
   syncMusic(); syncTops(); draw(); moveHead(true); requestAnimationFrame(tick);
 }
 
-// Handles drawn over the preview: crop box, or text boxes.
+// Handles drawn over the preview: crop box, box round something to follow, outline being drawn, or boxes round text and overlays.
+const boxed = r => { const pos = `left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%`;
+  return `<div class="shade"><div style="${pos}"></div></div><div class="crop" style="${pos}">${[['nw', 0, 0], ['n', 50, 0], ['ne', 100, 0], ['e', 100, 50], ['se', 100, 100], ['s', 50, 100], ['sw', 0, 100], ['w', 0, 50]].map(([d, x, y]) => `<b data-d="${d}" style="left:${x}%;top:${y}%;cursor:${d}-resize"></b>`).join('')}</div>`; };
 function overlay() {
   const o = $('over'), c = clip(); let html = '';
   if (cropping()) {
-    const r = c.crop, pos = `left:${r.x * 100}%;top:${r.y * 100}%;width:${r.w * 100}%;height:${r.h * 100}%`;
-    html = `<div class="shade"><div style="${pos}"></div></div><div class="crop" style="${pos}">${[['nw', 0, 0], ['n', 50, 0], ['ne', 100, 0], ['e', 100, 50], ['se', 100, 100], ['s', 50, 100], ['sw', 0, 100], ['w', 0, 50]].map(([d, x, y]) => `<b data-d="${d}" style="left:${x}%;top:${y}%;cursor:${d}-resize"></b>`).join('')}</div>`;
-  } else if (!playing) {
-    for (const o of topsAt(T)) { const [w, h] = E.overlayBox(view.width, view.height, o, sources.get(o.src)), on = sel?.id === o.id; html += `<div class="tx ${on ? 'on' : ''}" data-id="${o.id}" data-top="1" style="left:${o.x * 100}%;top:${o.y * 100}%;width:${w / view.width * 100}%;height:${h / view.height * 100}%">${on ? '<b></b>' : ''}</div>`; }
+    if (lasso) html = `<svg viewBox="0 0 1 1" preserveAspectRatio="none"><path id="loop" d="${c.cut ? 'M' + c.cut.pts.map(p => E.mapping(1, 1, { ...c, crop: E.CLIP.crop, move: 'none', fx: {} }, 0, 1, 1, false).to(...p).map(v => v.toFixed(4)).join(' ')).join('L') + 'Z' : ''}"/></svg>`;
+    else {
+    html = boxed(c.crop); }
+  } else if (aimBox && !playing) html = boxed(aimBox).replace('class="crop"', 'class="crop aim"');
+  else if (!playing) {
+    for (const o of topsAt(T)) { const q = spot(o); if (!q) continue; const [w, h] = E.overlayBox(view.width, view.height, { ...o, size: q.size }, sources.get(o.src)), on = sel?.id === o.id; html += `<div class="tx ${on ? 'on' : ''}" data-id="${o.id}" data-top="1" style="left:${q.x * 100}%;top:${q.y * 100}%;width:${w / view.width * 100}%;height:${h / view.height * 100}%;transform:translate(-50%,-50%) rotate(${q.ang}deg)">${on ? '<b></b>' : ''}</div>`; }
     for (const x of S.texts) if (T >= x.start && T < x.end) {
     const L = E.layoutText(vctx, view.width, view.height, x);
     html += `<div class="tx ${sel?.id === x.id ? 'on' : ''}" data-id="${x.id}" style="left:${x.x * 100}%;top:${x.y * 100}%;width:${L.w / view.width * 100}%;height:${L.h / view.height * 100}%">${sel?.id === x.id ? '<b></b>' : ''}</div>`;
@@ -294,8 +307,9 @@ function cropAspect(c) {
 $('over').addEventListener('pointerdown', e => {
   const box = $('frame').getBoundingClientRect(), t = e.target;
   if (picking) { e.preventDefault(); return pickColour((e.clientX - box.left) / box.width, (e.clientY - box.top) / box.height); }
+  if (lasso && cropping()) return drawRound(e, box);
   if (t.closest('.crop')) {
-    const c = clip(), r0 = { ...c.crop }, d = t.dataset.d || '', k = cropAspect(c), m = .04;
+    const c = clip(), r0 = { ...(aimBox || c.crop) }, d = t.dataset.d || '', k = aimBox ? 0 : cropAspect(c), m = aimBox ? .02 : .04;
     drag(e, (px, py) => {
       const dx = px / box.width, dy = py / box.height; let { x, y, w, h } = r0;
       if (!d) { x = clamp(x + dx, 0, 1 - w); y = clamp(y + dy, 0, 1 - h); }
@@ -309,19 +323,32 @@ $('over').addEventListener('pointerdown', e => {
         }
         if (L) x = r0.x + r0.w - w; if (U) y = r0.y + r0.h - h;
       }
-      c.crop = { x, y, w, h }; overlay(); cropNote();
-    }, () => { commit(); });
+      if (aimBox) Object.assign(aimBox, { x, y, w, h }); else c.crop = { x, y, w, h }; overlay(); cropNote();
+    }, () => { if (!aimBox) commit(); });
   } else if (t.closest('.tx')) {
-    const id = t.closest('.tx').dataset.id, ty = t.closest('.tx').dataset.top ? 'overlays' : 'texts', x = S[ty].find(q => q.id === id); select(ty, id);
-    const s0 = { x: x.x, y: x.y, size: x.size }, cx = box.left + x.x * box.width, cy = box.top + x.y * box.height, d0 = Math.hypot(e.clientX - cx, e.clientY - cy);
+    const id = t.closest('.tx').dataset.id, ty = t.closest('.tx').dataset.top ? 'overlays' : 'texts', it = S[ty].find(q => q.id === id); select(ty, id);
+    const x = ty === 'overlays' ? { ...spot(it) } : it, s0 = { x: x.x, y: x.y, size: x.size }, cx = box.left + x.x * box.width, cy = box.top + x.y * box.height, d0 = Math.hypot(e.clientX - cx, e.clientY - cy);
     const scale = t.tagName === 'B';
     drag(e, (px, py, ev) => {
-      if (scale) x.size = clamp(s0.size * Math.hypot(ev.clientX - cx, ev.clientY - cy) / d0, ty === 'texts' ? 2 : 5, ty === 'texts' ? 60 : 200);
+      if (scale) x.size = clamp(s0.size * Math.hypot(ev.clientX - cx, ev.clientY - cy) / d0, ty === 'texts' ? 2 : 5, ty === 'texts' ? 60 : 400);
       else { const snap = v => Math.abs(v - .5) < .015 ? .5 : v; x.x = snap(clamp(s0.x + px / box.width, 0, 1)); x.y = snap(clamp(s0.y + py / box.height, 0, 1)); }
-      draw(); const o = $('o-size'); if (o) { o.textContent = Math.round(x.size); $('f-size').value = x.size; }
-    }, () => { shareStyle(x); commit(); });
+      if (x !== it) { delete it.fresh; put(it, x); } draw(); const o = $('o-size'); if (o) { o.textContent = Math.round(x.size); $('f-size').value = x.size; }
+    }, () => { shareStyle(it); commit(); });
   }
 });
+// Cutting out: one line drawn round the part to keep.
+function drawRound(e, box) {
+  const c = clip(), src = sources.get(c.src), pts = [], add = ev => { const x = clamp((ev.clientX - box.left) / box.width, 0, 1), y = clamp((ev.clientY - box.top) / box.height, 0, 1), l = pts.at(-1); if (!l || Math.hypot((x - l[0]) * box.width, (y - l[1]) * box.height) > 3) pts.push([x, y]); $('loop')?.setAttribute('d', 'M' + pts.map(p => p.join(' ')).join('L')); };
+  $('over').dataset.h = ''; add(e);
+  drag(e, (x, y, ev) => add(ev), () => {
+    const area = Math.abs(pts.reduce((a, p, i) => { const q = pts[(i + 1) % pts.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+    if (pts.length < 8 || area < .001) { toast('Press and draw all the way round the part you want to keep.'); return overlay(); }
+    const [vw, vh] = E.rotated(c) ? [src.h, src.w] : [src.w, src.h], map = E.mapping(vw, vh, { ...c, crop: E.CLIP.crop, move: 'none', fx: {} }, 0, src.w, src.h, false), xs = pts.map(p => p[0]), ys = pts.map(p => p[1]), pad = .025 * Math.sqrt(area);
+    c.cut = { pts: pts.map(p => map.from(p[0] * vw, p[1] * vh).map(v => +v.toFixed(5))), soft: c.cut?.soft ?? 12 };
+    const x0 = Math.max(0, Math.min(...xs) - pad), y0 = Math.max(0, Math.min(...ys) - pad); c.crop = { x: x0, y: y0, w: Math.min(1, Math.max(...xs) + pad) - x0, h: Math.min(1, Math.max(...ys) + pad) - y0 };
+    cropRatio = 'free'; if (!c.follow) c.shadow = false; c.shape = 'free'; lasso = false; commit(); seek(T); toast('Cut out. Use Follow to stick it to something that moves.', 5000);
+  });
+}
 $('over').addEventListener('dblclick', e => { if (e.target.closest('.tx')) $('f-text')?.focus(); });
 function cropNote() { const c = clip(), n = $('cropsize'); if (n && c) n.textContent = E.croppedSize(c, sources.get(c.src)).map(Math.round).join(' × ') + ' pixels'; }
 
@@ -520,6 +547,7 @@ const ACT = {
     const x = { id: uid(), text: 'Your text', start: T, end: Math.max(T + .5, Math.min(total(), T + 3)), x: .5, y: .5, size: 11, color: '#ffffff', style: 'shadow', font: 'Barlow', anim: 'none' };
     S.texts.push(x); sel = { type: 'texts', id: x.id }; commit(); seek(T); $('f-text')?.select();
   },
+  addsticker() { pause(); show('stickset'); $('dlg').showModal(); },
   addtop() { pick('video/*,image/*,.mkv,.mov', true); },
   addmusic() { pick('audio/*,.m4a'); }, add() { pick('video/*,audio/*,image/*,.mkv,.mov,.m4a'); }, add2() { ACT.add(); }, sample: loadSample,
   undo: () => travel(-1), redo: () => travel(1), play: () => playing ? pause() : play(), export: openExport,
@@ -543,7 +571,7 @@ const check = (k, label, on) => `<label class="check"><input id="f-${k}" data-k=
 const btns = (k, list, now) => `<div class="row">${list.map(([v, l]) => `<button data-set="${k}" data-v="${v}" aria-pressed="${String(now) === String(v)}">${l}</button>`).join('')}</div>`;
 const choose = (k, label, list, now) => `<label>${label}<select id="f-${k}" data-k="${k}">${list.map(([v, l]) => `<option value="${v}" ${String(v) === String(now) ? 'selected' : ''}>${l}</option>`).join('')}</select></label>`;
 const pc = v => Math.round(v * 100) + '%', sec = v => (+v).toFixed(1) + ' s', sgn = v => (v > 0 ? '+' : '') + Math.round(v), times = v => +(+v).toFixed(2) + '×';
-const SHOW = { opacity: v => Math.round(v) + '%', border: v => v, trdur: sec, lookAmt: v => Math.round(v), moveAmt: v => v + '%', vol: pc, fi: sec, fo: sec, vfi: sec, vfo: sec, bri: sgn, con: sgn, sat: sgn, warm: sgn, speedlog: v => times(2 ** v), size: v => Math.round(v) };
+const wrap = a => ((a % 360) + 540) % 360 - 180, deg = a => Math.round(wrap(a)) + '°', SHOW = { ang: deg, cutsoft: v => v, opacity: v => Math.round(v) + '%', border: v => v, trdur: sec, lookAmt: v => Math.round(v), moveAmt: v => v + '%', vol: pc, fi: sec, fo: sec, vfi: sec, vfo: sec, bri: sgn, con: sgn, sat: sgn, warm: sgn, speedlog: v => times(2 ** v), size: v => Math.round(v) };
 const maxFade = x => Math.max(.1, Math.min(10, (x.speed ? clipLen(x) : x.out - x.in)));
 const sound = x => range('vol', 'Volume', 0, 2, .01, x.vol, pc(x.vol)) + check('mute', 'Mute', x.mute) + range('fi', 'Fade in', 0, maxFade(x), .1, x.fi, sec(x.fi)) + range('fo', 'Fade out', 0, maxFade(x), .1, x.fo, sec(x.fo));
 const inout = x => `<div class="two"><label>Start<input id="f-tin" data-k="tin" type="text" value="${fmt(x.in)}"></label><label>End<input id="f-tout" data-k="tout" type="text" value="${fmt(x.out)}"></label></div>`;
@@ -570,14 +598,20 @@ const TABS = {
     + range('vfi', isTop(c) ? 'Fade in' : 'Fade from black', 0, maxFade(c), .1, c.vfi, sec(c.vfi)) + range('vfo', isTop(c) ? 'Fade out' : 'Fade to black', 0, maxFade(c), .1, c.vfo, sec(c.vfo)) + '<div class="row"><button data-act="uncolour">Reset colour</button><button data-act="allcolour">Use on every clip</button></div>',
   Frame: c => frameTab() + '<div class="row"><button data-act="lift">Turn this clip into an overlay</button></div>',
   Place: c => `<label>Position</label>${btns('corner', [['tl', 'Top left'], ['tr', 'Top right'], ['bl', 'Bottom left'], ['br', 'Bottom right'], ['mid', 'Middle'], ['full', 'Whole frame']], '')}
-    ${range('size', 'Size', 5, 200, 1, c.size, Math.round(c.size))}${range('opacity', 'Opacity', 0, 100, 1, c.opacity, Math.round(c.opacity) + '%')}
-    <label>Shape</label>${btns('shape', [['rect', 'Square corners'], ['round', 'Rounded'], ['circle', 'Circle']], c.shape)}
+    ${range('size', 'Size', 5, 200, 1, (spot(c) || c).size, Math.round((spot(c) || c).size))}${range('ang', 'Tilt', -180, 180, 1, wrap((spot(c) || c).ang), deg((spot(c) || c).ang))}${range('opacity', 'Opacity', 0, 100, 1, c.opacity, Math.round(c.opacity) + '%')}
+    <label>Shape</label>${btns('shape', [['rect', 'Square corners'], ['round', 'Rounded'], ['circle', 'Circle'], ['free', 'Its own outline']], c.shape)}
     ${range('border', 'Border', 0, 10, .5, c.border, c.border)}${c.border ? `<label>Border colour<input id="f-edge" data-k="edge" type="color" value="${c.edge}"></label>` : ''}${check('shadow', 'Soft shadow', c.shadow)}
     ${S.overlays.length > 1 ? '<div class="row"><button data-act="forward">Bring forward</button><button data-act="back">Send back</button></div>' : ''}<div class="row"><button data-act="settle">Move to the main video</button></div><p class="note">Drag it on the preview to move it, or pull its corner to resize.</p>`,
-  'Green screen': c => `${check('keyon', 'Remove the background colour', c.key.on)}${!c.key.on ? '<p class="note">For footage filmed in front of a plain green or blue screen. The colour is found for you and the main video shows through.</p>' : `<div class="two"><label>Colour to remove<input id="f-keycolor" data-k="keycolor" type="color" value="${c.key.color}"></label><div class="row end"><button data-do="pick" aria-pressed="${picking}">Pick from picture</button></div></div>
+  Follow: c => { const f = c.follow, seen = f && spot(c);
+    if (aimBox) return `<p class="note">${aimBox.fix ? 'Put the box back on it, the same way round as before.' : 'Move the box so it fits closely round what you want to follow, such as a head.'}</p>${aimBox.fix || still(at(T).c) ? '' : `<label>Follow it for</label>${btns('span', [['all', 'The whole clip'], ['here', 'While this shows']], aimBox.all ? 'all' : 'here')}`}<div class="row"><button data-do="aim">Cancel</button><button data-do="follow" class="main">${aimBox.fix ? 'Follow from here' : 'Start following'}</button></div>`;
+    return f ? `<p class="note">${seen ? 'It sticks to what you boxed. Drag it, resize it or tilt it and it keeps to the new place.' : 'What it follows isn’t in the picture at the playhead, so it is hidden here.'}</p>${seen ? range('ang', 'Tilt', -180, 180, 1, wrap(seen.ang), deg(seen.ang)) : ''}${check('turn', 'Tilt with it', f.turn)}${check('grow', 'Grow and shrink with it', f.grow)}
+      <p class="note">If it slips off, move the playhead to where that starts and put it right from there.</p><div class="row"><button data-do="refix">Fix from here</button></div><div class="row"><button data-do="aim">Follow something else</button><button data-act="unfollow">Stop following</button></div>`
+      : `<p class="note">Sticks this to something moving in the main video, such as a head, a hand or a car. Move the playhead to where you can see it clearly first.</p><div class="row"><button data-do="aim" class="main">Choose what to follow</button></div>`; },
+  'Cut out': c => `${lasso ? `<p class="note">Press and draw all the way round the part you want to keep, then let go.</p><div class="row"><button data-do="lasso">Cancel</button></div>` : `<div class="row"><button data-do="lasso" class="${c.cut ? '' : 'main'}">${c.cut ? 'Draw it again' : 'Draw round a part'}</button>${c.cut ? '<button data-act="uncut">Show the whole picture</button>' : ''}</div>${c.cut ? range('cutsoft', 'Soft edge', 0, 100, 1, c.cut.soft, c.cut.soft) : `<p class="note">Keeps a face or an object and hides the rest${still(c) ? '' : '. The outline stays still, so it suits something that doesn’t move much'}.</p>`}`}
+    ${check('keyon', 'Remove the background colour', c.key.on)}${!c.key.on ? '<p class="note">For a picture with a plain background, such as a green screen. The colour is found for you and the main video shows through.</p>' : `<div class="two"><label>Colour to remove<input id="f-keycolor" data-k="keycolor" type="color" value="${c.key.color}"></label><div class="row end"><button data-do="pick" aria-pressed="${picking}">Pick from picture</button></div></div>
     ${range('key-tol', 'How much to remove', 1, 100, 1, c.key.tol, c.key.tol)}${range('key-soft', 'Soft edges', 0, 100, 1, c.key.soft, c.key.soft)}${range('key-spill', 'Clean up coloured edges', 0, 100, 1, c.key.spill, c.key.spill)}<p class="note">${picking ? 'Click the background on the preview.' : 'If parts of the person vanish, remove less. If the background still shows, remove more. An evenly lit screen works best.'}</p>`}`,
 };
-const TOPTABS = ['Place', 'Green screen', 'Trim', 'Crop', 'Speed', 'Audio', 'Effects', 'Colour'], MAINTABS = ['Trim', 'Crop', 'Speed', 'Audio', 'Transition', 'Effects', 'Colour', 'Frame'];
+const TOPTABS = ['Place', 'Follow', 'Cut out', 'Trim', 'Crop', 'Effects', 'Colour', 'Speed', 'Audio'], tabsFor = c => !isTop(c) ? MAINTABS : still(c) ? TOPTABS.slice(0, 7) : TOPTABS, MAINTABS = ['Trim', 'Crop', 'Speed', 'Audio', 'Transition', 'Effects', 'Colour', 'Frame'];
 // Green screen: read the colour straight from the footage, before any adjustments.
 let picking = false;
 function footage(c) { const p = isTop(c) ? topPlayer(c) : P[cur], im = shows(p, c), src = sources.get(c.src); if (!im) return null; const cv = document.createElement('canvas'); cv.width = 160; cv.height = Math.max(2, Math.round(160 * src.h / src.w)); const g = cv.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, cv.width, cv.height); return g; }
@@ -589,16 +623,17 @@ function findScreen(c) { // the more colourful of the two top corners
 function pickColour(x, y) {
   picking = false; $('stage').classList.remove('picking'); const c = clip(); if (!c) return refresh();
   const k = Math.min(1, 1280 / Math.max(view.width, view.height)), cv = document.createElement('canvas'); cv.width = view.width * k; cv.height = view.height * k; const src = sources.get(c.src), g = cv.getContext('2d', { willReadFrequently: true });
-  E.drawFrame(g, cv.width, cv.height, { ...S, texts: [] }, T, [], null, [{ c: { ...c, key: null, bri: 0, con: 0, sat: 0, warm: 0, look: 'none', fx: {}, opacity: 100, vfi: 0, vfo: 0, border: 0, shadow: false }, local: T - startOf(c), img: shows(topPlayer(c), c), iw: src.w, ih: src.h }]);
+  E.drawFrame(g, cv.width, cv.height, { ...S, texts: [] }, T, [], null, [{ c: { ...c, key: null, bri: 0, con: 0, sat: 0, warm: 0, look: 'none', fx: {}, opacity: 100, vfi: 0, vfo: 0, border: 0, shadow: false, cut: null, ...spot(c), follow: null }, local: T - startOf(c), img: shows(topPlayer(c), c), iw: src.w, ih: src.h }]);
   const d = g.getImageData(clamp(Math.round(x * cv.width) - 2, 0, cv.width - 5), clamp(Math.round(y * cv.height) - 2, 0, cv.height - 5), 5, 5).data; c.key.color = hexOf(d); commit();
 }
 function speedNote() { const c = clip(), n = $('speednote'); if (!n || !c) return; n.textContent = `${(c.out - c.in).toFixed(1)} s of footage plays in ${clipLen(c).toFixed(1)} s.` + (c.speed < .5 ? ' Footage filmed at 60 or 120 frames a second looks smoothest this slow.' : ''); if (document.activeElement !== $('f-len')) $('f-len').value = clipLen(c).toFixed(2); }
 function panel() {
-  const x = item(), el = $('panel'); if (x && clip()) { const ok = sel.type === 'overlays' ? TOPTABS : MAINTABS; if (!ok.includes(tab)) tab = ok[0]; }
+  $('over').classList.toggle('lasso', lasso);
+  const x = item(), el = $('panel'); if (x && clip()) { const ok = tabsFor(x); if (!ok.includes(tab)) tab = ok[0]; }
   const focus = document.activeElement?.id; let h = '';
   if (!S.clips.length) h = '<p class="name">Nothing to edit yet</p><p class="note">Settings for the clip you select appear here.</p>';
   else if (!x) h = `<p class="name">Whole video</p>${frameTab()}<p class="note">Select a clip, some text or music on the timeline to change it.</p>`;
-  else if (sel.type !== 'audio' && sel.type !== 'texts') h = `<p class="name">${esc(sources.get(x.src).name)}</p><div class="tabs" role="tablist">${(sel.type === 'overlays' ? TOPTABS : MAINTABS).map(t => `<button role="tab" id="tab-${t}" data-tab="${t}" aria-selected="${t === tab}">${t}</button>`).join('')}</div>${TABS[tab](x)}`;
+  else if (sel.type !== 'audio' && sel.type !== 'texts') h = `<p class="name">${esc(sources.get(x.src).name)}</p><div class="tabs" role="tablist">${tabsFor(x).map(t => `<button role="tab" id="tab-${t}" data-tab="${t}" aria-selected="${t === tab}">${t}</button>`).join('')}</div>${TABS[tab](x)}`;
   else if (sel.type === 'audio') h = `<p class="name">${esc(sources.get(x.src).name)}</p>${sound(x)}${inout(x)}<p class="note">Drag it along the timeline to change when it starts. Sound past the end of the last clip is left out.</p>`;
   else h = `<p class="name">${x.cl ? 'Caption' : 'Text'}</p><label>Words<textarea id="f-text" data-k="text" rows="2">${esc(x.text)}</textarea></label>${range('size', 'Size', 2, 60, .5, x.size, Math.round(x.size))}
     <div class="two">${choose('font', 'Typeface', [['Barlow', 'Barlow'], ['Anton', 'Anton'], ['Playfair Display', 'Playfair'], ['Permanent Marker', 'Marker']], x.font)}${choose('style', 'Style', [['plain', 'Plain'], ['shadow', 'Shadow'], ['outline', 'Outline'], ['box', 'Box']], x.style)}</div>
@@ -620,6 +655,7 @@ $('panel').addEventListener('input', e => {
   const v = e.target.type === 'checkbox' ? e.target.checked : e.target.type === 'range' ? +e.target.value : e.target.value;
   if (k === 'ratio' || k === 'bg') S[k] = v; else if (!x) return;
   else if (k === 'keyon') { x.key.on = v; if (v) findScreen(x); } else if (k === 'keycolor') x.key.color = v; else if (k.startsWith('key-')) x.key[k.slice(4)] = v;
+  else if ((k === 'size' || k === 'ang') && isTop(x)) { delete x.fresh; put(x, { ...(spot(x) || x), [k]: v }); } else if (k === 'turn' || k === 'grow') { const p = spot(x); x.follow[k] = v; if (p) put(x, p); } else if (k === 'cutsoft') x.cut.soft = v;
   else if (k === 'capall') { capAll = v; return; } else if (k === 'trdur') x.tr.dur = v; else if (k.startsWith('fx-')) x.fx[k.slice(3)] = v;
   else if (k === 'speedlog') { const near = [.1, .25, .5, 1, 2, 4, 8].find(s => Math.abs(Math.log2(s) - v) < .06); setSpeed(x, near || 2 ** v); } else x[k] = v;
   if (STYLE.includes(k)) shareStyle(x);
@@ -665,6 +701,7 @@ const PACT = {
     if (S.clips.length < 2) return toast('An overlay needs a main video under it. Add another clip first.');
     const start = startOf(c), i = S.clips.indexOf(c); S.clips.splice(i, 1); const o = { ...structuredClone(E.OVERLAY), ...structuredClone(c), start: Math.min(start, Math.max(0, total() - 1)) }; corner(o, 'br'); S.overlays.push(o); sel = { type: 'overlays', id: o.id }; tab = 'Place'; T = o.start;
   },
+  uncut: c => { c.cut = null; c.crop = { ...E.CLIP.crop }; if (!sources.get(c.src).clear) c.shape = 'rect'; }, unfollow: c => { const p = spot(c); c.follow = null; if (p) put(c, p); },
   settle: o => { const i = at(T).i, c = { ...structuredClone(E.CLIP), ...structuredClone(o), fit: 'fit' }; for (const k of Object.keys(E.OVERLAY)) if (!(k in E.CLIP)) delete c[k]; S.overlays.splice(S.overlays.indexOf(o), 1); S.clips.splice(i + 1, 0, c); sel = { type: 'clips', id: c.id }; T = startOf(c); },
   alltr: c => { for (const o of S.clips.slice(1)) o.tr = { ...c.tr }; toast('Transition used between every clip', 1800); },
   nofx: c => { c.look = 'none'; c.fx = {}; c.move = 'none'; }, allfx: c => { for (const o of S.clips) { o.look = c.look; o.lookAmt = c.lookAmt; o.fx = { ...c.fx }; } toast('Look and effects copied to every clip', 1800); },
@@ -677,7 +714,11 @@ $('panel').addEventListener('click', e => {
   pause();
   if (d.do === 'reverse') return reverseClip(c);
   if (d.do === 'pick') { picking = !picking; $('stage').classList.toggle('picking', picking); return panel(); }
-  if (d.set === 'corner') corner(c, d.v); if (d.set === 'shape') c.shape = d.v;
+  if (d.do === 'lasso') { lasso = !lasso; panel(); return seek(T); }
+  if (d.do === 'aim' || d.do === 'refix') { aimAt(c, d.do === 'refix'); panel(); return seek(T); }
+  if (d.do === 'follow') return follow(c);
+  if (d.set === 'span') { aimBox.all = d.v === 'all'; return panel(); }
+  if (d.set === 'corner') { const p = { ...c, ...spot(c) }; corner(p, d.v); delete c.fresh; put(c, p); } if (d.set === 'shape') c.shape = d.v;
   if (d.fx) { if (c.fx[d.fx]) delete c.fx[d.fx]; else c.fx[d.fx] = { mirror: 100, shake: 40, blur: 35 }[d.fx] || 50; }
   if (d.set === 'look' || d.set === 'move') c[d.set] = d.v; if (d.set === 'hold') c.out = c.in + +d.v;
   if (d.set === 'tr') { c.tr.type = d.v; commit(); const i = S.clips.indexOf(c); return seek(d.v === 'none' ? startOf(c) : startOf(c) + E.trLen(S, i) * .5); }
@@ -697,11 +738,61 @@ async function reverseClip(c) {
   dbDo('files', 'readwrite', s => s.put(file, id)); const made = sources.get(id); c.src = id; c.in = 0; c.out = Math.min(made.dur, b - a); c.rev = { src: orig, a, len: b - a }; $('dlg').close(); commit(); seek(startOf(c));
 }
 
+// ---------- following ----------
+
+// Shows the box to put round something: over the sticker to begin with, or where the thing was last seen when putting it right.
+function aimAt(o, fix) {
+  if (aimBox) { aimBox = null; return; }
+  const [W, H] = frame(), f = o.follow, L = mains()[0]; if (!L) return;
+  if (fix) {
+    const p = E.paths.get(f.path), t = L.c.in + L.local * L.c.speed; if (L.c.src !== f.src || still(L.c)) return toast('Move the playhead to the clip with the thing it follows first.');
+    const q = p.reduce((a, b) => Math.abs(b[0] - t) < Math.abs(a[0] - t) ? b : a), m = E.mapping(W, H, L.c, L.local, L.iw, L.ih, L.c.fit === 'fill'), [x, y] = m.to(q[1], q[2]); let w = f.w * L.iw * q[3] * m.k / W, h = f.h * L.ih * q[3] * m.k / H; if (E.rotated(L.c)) [w, h] = [h * H / W, w * W / H];
+    aimBox = { id: o.id, fix: true, x: clamp(x / W - w / 2, 0, .95), y: clamp(y / H - h / 2, 0, .95), w: Math.min(w, 1), h: Math.min(h, 1), w0: w / q[3], h0: h / q[3], r: q[4] };
+  } else {
+    const p = spot(o) || o, [bw, bh] = E.overlayBox(W, H, { ...o, size: p.size }, sources.get(o.src)), w = clamp(bw / W, .05, .6), h = clamp(bh / H, .08, .8); aimBox = { id: o.id, all: f ? f.all : true, x: clamp(p.x - w / 2, 0, 1 - w), y: clamp(p.y - h / 2, 0, 1 - h), w, h };
+  }
+}
+async function follow(o) {
+  const b = aimBox, [W, H] = frame(), L = mains()[0], c = L?.c; if (!c) return;
+  const src = sources.get(c.src), m = E.mapping(W, H, c, L.local, L.iw, L.ih, c.fit === 'fill'), [x, y] = m.from((b.x + b.w / 2) * W, (b.y + b.h / 2) * H), old = b.fix && o.follow;
+  let w = b.w * W / m.k / L.iw, h = b.h * H / m.k / L.ih; if (E.rotated(c)) { w = b.h * H / m.k / L.iw; h = b.w * W / m.k / L.ih; }
+  const t = c.in + L.local * c.speed, cs = startOf(c), all = old ? old.all : b.all, lo = all ? c.in : Math.max(c.in, c.in + (o.start - cs) * c.speed), hi = all ? c.out : Math.min(c.out, c.in + (o.start + lenOf(o) - cs) * c.speed);
+  let got = { path: [[0, x, y, 1, 0]], end: null, start: null, t0: t };
+  if (!still(c)) {
+    let box = { x, y, w, h }, from = lo, to = hi, prev = null;
+    if (old) { // keep what was right, and redo only the side that is further from the first box
+      prev = E.paths.get(old.path) || []; box = { x, y, w: old.w, h: old.h, s: Math.sqrt(b.w * b.h / (b.w0 * b.h0)), r: b.r };
+      if (t >= old.t0) { prev = prev.filter(p => p[0] < t - 1e-3); from = prev.length ? prev.at(-1)[0] + 1e-3 : lo; } else { prev = prev.filter(p => p[0] > t + 1e-3); to = prev.length ? prev[0][0] - 1e-3 : hi; }
+    }
+    const pic = $('xview'), done = await busy('Following it through the clip', async (report, signal) => {
+      got = await E.track(src, box, t, from, Math.max(to, t), { signal, progress: (v, cv) => { report(v); if (pic.width !== cv.width || pic.height !== cv.height) { pic.width = cv.width; pic.height = cv.height; } pic.getContext('2d').drawImage(cv, 0, 0); pic.hidden = false; } });
+    });
+    if (!done) return; $('dlg').close();
+    if (prev) { const a = got.path[0][0], z = got.path.at(-1)[0]; got.path = [...prev.filter(p => p[0] < a - 1e-4), ...got.path, ...prev.filter(p => p[0] > z + 1e-4)]; got.t0 = old.t0; }
+  }
+  if (!S.overlays.includes(o)) return;
+  const id = uid(), was = spot(o); E.paths.set(id, got.path); dbDo('files', 'readwrite', s => s.put(got.path, id));
+  if (old) { old.path = id; }
+  else {
+    // A sticker not placed yet, or left somewhere else, jumps onto the thing and takes its size. One put on or beside it by hand stays put.
+    const p = { ...(was || o) }, [sw, sh] = E.overlayBox(W, H, { ...o, size: p.size }, sources.get(o.src)), bx = b.x + b.w / 2, by = b.y + b.h / 2;
+    if (o.fresh || Math.abs(p.x - bx) > (sw / W + b.w) * .8 || Math.abs(p.y - by) > (sh / H + b.h) * .8) { const kx = b.w * W / sw, ky = b.h * H / sh; p.size *= ky > kx * 1.5 ? kx * 1.1 : Math.max(kx, ky); delete o.fresh; p.x = bx; p.y = by; p.ang = 0; }
+    o.follow = { path: id, src: c.src, w, h, dx: 0, dy: 0, k: 1, da: 0, turn: true, grow: true, t0: got.t0, all: !!all }; put(o, p);
+  }
+  if (all && !still(c)) { // show it for as long as the thing is in view
+    const P0 = E.paths.get(id), a = Math.max(c.in, P0[0][0]), z = Math.min(c.out, P0.at(-1)[0] + 1 / src.fps); o.start = cs + (a - c.in) / c.speed; const len = Math.max(MIN, (z - a) / c.speed); o.out = o.in + (still(o) ? len : Math.min(len * o.speed, sources.get(o.src).dur - o.in)); o.follow.a = undefined;
+  }
+  aimBox = null; commit(); const at2 = v => cs + (v - c.in) / c.speed, name = v => fmt(at2(v));
+  if (got.end !== null && got.end < hi - .1) { toast(`Lost sight of it at ${name(got.end)}. If you can still see it there, press Fix from here.`, 9000); seek(at2(got.end)); }
+  else { toast(got.start !== null && got.start > lo + .1 ? `It can first be followed from ${name(got.start)}.` : 'Following. Drag it to adjust how it sits, or use Tilt if it leans.', 6000); seek(T); }
+}
+
 function refresh() {
-  dropTops(); if (picking && tab !== 'Green screen') { picking = false; $('stage').classList.remove('picking'); }
+  if (lasso && (tab !== 'Cut out' || !clip())) lasso = false; if (aimBox && (tab !== 'Follow' || sel?.id !== aimBox.id)) aimBox = null; $('over').classList.toggle('lasso', lasso);
+  dropTops(); if (picking && tab !== 'Cut out') { picking = false; $('stage').classList.remove('picking'); }
   const has = S.clips.length > 0; $('empty').hidden = has; $('frame').hidden = !has;
   $('undo').disabled = hi === 0; $('redo').disabled = hi >= hist.length - 1;
-  for (const k of ['export', 'play', 'split', 'addtext', 'saveframe', 'addmusic', 'addtop', 'freeze', 'captions']) $(k).disabled = !has; $('dup').disabled = $('del').disabled = !item();
+  for (const k of ['export', 'play', 'split', 'addtext', 'saveframe', 'addmusic', 'addtop', 'addsticker', 'freeze', 'captions']) $(k).disabled = !has; $('dup').disabled = $('del').disabled = !item();
   panel(); timeline(); E.loadFonts(S).then(() => { if (!playing) draw(); });
 }
 
@@ -723,12 +814,60 @@ window.addEventListener('dragleave', e => { if (hasFiles(e) && --depth <= 0) { d
 window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
 window.addEventListener('drop', e => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; $('drop').hidden = true; importFiles(e.dataTransfer.files); });
 
+// ---------- stickers ----------
+
+// Each is drawn once as a picture with a clear background, then behaves like any other overlay.
+const P_ = (d, more = '') => `<path d="${d}" ${more}/>`, DARK = 'fill="#1d1c1a"', GOLD = 'fill="#f7c531" stroke="#b97f0c" stroke-width="3"';
+const OBJECTS = [
+  ['Sunglasses', 200, 72, P_('M6 14h188l-3 10H9z', DARK) + P_('M12 20h78c4 0 5 4 4 9-3 22-16 34-36 34-24 0-40-14-46-43zM188 20h-78c-4 0-5 4-4 9 3 22 16 34 36 34 24 0 40-14 46-43z', DARK) + P_('M28 28h22L32 50c-4-6-6-14-4-22zM126 28h22l-18 22c-4-6-6-14-4-22z', 'fill="#fff" opacity=".28"')],
+  ['Moustache', 200, 70, P_('M100 22c-10-18-38-20-52-2C38 34 22 40 4 30c6 24 36 36 62 30 16-4 28-12 34-22 6 10 18 18 34 22 26 6 56-6 62-30-18 10-34 4-44-10-14-18-42-16-52 2z', DARK)],
+  ['Crown', 200, 150, P_('M18 128 6 38l46 36L100 10l48 64 46-36-12 90z', GOLD) + P_('M18 122h164v20H18z', GOLD) + '<circle cx="100" cy="104" r="11" fill="#d23a20"/><circle cx="56" cy="107" r="8" fill="#2b7fd1"/><circle cx="144" cy="107" r="8" fill="#2b7fd1"/>'],
+  ['Top hat', 200, 160, P_('M48 12h104l-7 108H55z', DARK) + P_('M8 118c50-12 134-12 184 0 0 18-40 30-92 30S8 136 8 118z', DARK) + P_('M53 88h94l-2 24H55z', 'fill="#d23a20"')],
+  ['Party hat', 140, 180, P_('M70 22 126 166c-34 12-78 12-112 0z', 'fill="#2b7fd1"') + P_('M52 70l44 18 7 18-58-20zM37 108l74 26 7 18-88-26z', 'fill="#f7c531"') + '<circle cx="70" cy="20" r="16" fill="#d23a20"/>'],
+  ['Eye mask', 200, 90, P_('M100 30C80 6 40 2 4 12c2 40 24 70 56 70 20 0 30-16 40-26 10 10 20 26 40 26 32 0 54-30 56-70-36-10-76-6-96 18zM36 38c16-10 36-6 46 12-18 10-38 6-46-12zm128 0c-8 18-28 22-46 12 10-18 30-22 46-12z', DARK + ' fill-rule="evenodd"')],
+  ['Bow tie', 200, 110, P_('M92 42 14 8C4 30 4 80 14 102l78-34zM108 42l78-34c10 22 10 72 0 94l-78-34z', 'fill="#d23a20"') + P_('M84 36h32v38H84z', 'fill="#9c2512"')],
+  ['Speech bubble', 200, 150, P_('M100 6c52 0 92 26 92 60s-40 60-92 60c-10 0-20-1-29-3L30 146l10-34C20 101 8 85 8 66 8 32 48 6 100 6z', 'fill="#fff" stroke="#1d1c1a" stroke-width="7" stroke-linejoin="round"')],
+  ['Arrow', 200, 120, P_('M6 44h104V8l84 52-84 52V76H6z', 'fill="#d23a20" stroke="#fff" stroke-width="6" stroke-linejoin="round"')],
+  ['Ring', 200, 130, P_('M120 12C60 4 10 32 12 68c2 34 48 52 98 48 48-4 82-28 78-60C184 26 140 8 74 20', 'fill="none" stroke="#d23a20" stroke-width="10" stroke-linecap="round"')],
+  ['Burst', 200, 180, P_('M100 6l20 36 38-22-4 42 42 6-34 28 30 32-44 2 4 42-36-22-20 34-18-36-40 18 8-42L4 120l36-26L10 62l44-4-4-42 34 24z', 'fill="#f7c531" stroke="#d23a20" stroke-width="7" stroke-linejoin="round"')],
+  ['Heart', 160, 150, P_('M80 140C20 98 6 70 6 46 6 22 24 8 44 8c16 0 28 8 36 22C88 16 100 8 116 8c20 0 38 14 38 38 0 24-14 52-74 94z', 'fill="#d23a20"')],
+];
+const EMOJI = '😎 😂 🤣 😍 🤩 😱 😡 🤯 🥳 🤔 😴 🤡 👽 🤖 👻 💀 🐶 🐱 🐵 🦁 🐸 🦄 🦇 🦖 👍 👎 👏 🙌 💪 👀 👑 🎩 🕶️ 🎉 🎈 🎁 🔥 💥 ⚡ ⭐ 🌈 💯 💰 🏆 ⚽ 🚀 🚗 🍕'.split(' ');
+const svgOf = ([, w, h, d]) => `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w * 5}" height="${h * 5}">${d}</svg>`;
+$('objects').innerHTML = OBJECTS.map((o, i) => `<button type="button" data-o="${i}" title="${o[0]}" aria-label="${o[0]}">${svgOf(o)}</button>`).join('');
+$('emoji').innerHTML = EMOJI.map(e => `<button type="button" data-e="${e}">${e}</button>`).join('');
+async function stick(name, paint, w, h) {
+  const cv = Object.assign(document.createElement('canvas'), { width: w, height: h }), g = cv.getContext('2d', { willReadFrequently: true }); await paint(g);
+  // Trim the clear space round it, so its handles fit.
+  const d = g.getImageData(0, 0, w, h).data; let a = w, b = h, x1 = 0, y1 = 0; for (let y = 0, i = 3; y < h; y++) for (let x = 0; x < w; x++, i += 4) if (d[i] > 8) { a = Math.min(a, x); b = Math.min(b, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
+  if (x1 <= a || y1 <= b) return toast('That can’t be drawn as a sticker on this device.');
+  const o = Object.assign(document.createElement('canvas'), { width: x1 - a + 5, height: y1 - b + 5 }); o.getContext('2d').drawImage(cv, 2 - a, 2 - b);
+  $('dlg').close(); await importFiles([new File([await new Promise(ok => o.toBlob(ok, 'image/png'))], name + '.png', { type: 'image/png' })], 'sticker');
+}
+const stickEmoji = e => stick(e, g => { g.font = '400px "Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.fillText(e, 320, 320); }, 640, 640);
+$('stickset').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.e) stickEmoji(b.dataset.e);
+  if (b.dataset.o) { const o = OBJECTS[b.dataset.o], im = new Image(); im.src = 'data:image/svg+xml,' + encodeURIComponent(svgOf(o)); await im.decode(); stick(o[0], g => g.drawImage(im, 0, 0), o[1] * 5, o[2] * 5); }
+  if (b.id === 'sphoto') { $('dlg').close(); pick('image/*,video/*', 'cut'); } if (b.id === 'sfile') { $('dlg').close(); pick('image/*', 'sticker'); } if (b.id === 'sclose') $('dlg').close();
+  if (b.id === 'sown') { const v = $('semoji').value.trim(); if (v) stickEmoji([...new Intl.Segmenter().segment(v)][0].segment); else $('semoji').focus(); }
+});
+
 // ---------- captions ----------
 
 // A caption belongs to a clip and a moment in its footage, so it moves with the clip when you trim, reorder or change speed.
 function placeCaptions(drop) {
   const st = E.starts(S);
   if (drop) S.texts = S.texts.filter(x => !x.cl || S.clips.some(c => c.id === x.cl));
+  // An overlay that follows something keeps to its clip in the same way, until it is moved by hand.
+  S.overlays = S.overlays.filter(o => {
+    const f = o.follow; if (!f) return true; const has = (c, t) => c.src === f.on && t >= c.in - 1e-3 && t < c.out;
+    let c = S.clips.find(c => c.id === f.cl), byHand = f.a === undefined || Math.abs(o.start - f.start) > 1e-6 || Math.abs(lenOf(o) - f.len) > 1e-6;
+    if (!byHand) { if (!c || !has(c, f.a)) { const d = S.clips.find(c => has(c, f.a)) || (!c && S.clips.find(c => c.src === f.on && c.in < f.b && c.out > f.a)); if (d) { c = d; f.cl = d.id; } } if (!c) return false; if (c.src !== f.on) byHand = true; }
+    if (byHand) { const q = at(o.start + 1e-4); if (!q.c) return true; c = q.c; f.cl = c.id; f.on = c.src; f.a = c.in + (o.start - q.start) * c.speed; f.b = f.a + lenOf(o) * c.speed; }
+    else { const a = Math.max(f.a, c.in); o.start = st[S.clips.indexOf(c)] + (a - c.in) / c.speed; if (still(o)) o.out = o.in + Math.max(MIN, (f.b - a) / c.speed); }
+    f.start = o.start; f.len = lenOf(o); return true;
+  });
   for (const x of S.texts) if (x.cl) {
     const i = S.clips.findIndex(c => c.id === x.cl), c = S.clips[i]; if (!c) continue;
     const len = clipLen(c), a = clamp((x.a - c.in) / c.speed, 0, len), b = clamp((x.b - c.in) / c.speed, 0, len);
@@ -797,7 +936,7 @@ async function busy(title, fn, back) {
 }
 
 let job = null, result = null;
-const show = id => { for (const k of ['setup', 'capset', 'working', 'done']) $(k).hidden = k !== id; };
+const show = id => { for (const k of ['setup', 'capset', 'stickset', 'working', 'done']) $(k).hidden = k !== id; };
 const mb = b => b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + ' KB' : b < 1e9 ? (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + ' MB' : (b / 1e9).toFixed(1) + ' GB';
 function exportOpts() { const [W, H] = E.outputSize(S, sources, +$('xsize').value), fps = +$('xfps').value; return { format: $('xformat').value, W, H, fps, bitrate: E.videoBitrate(W, H, fps, $('xq').value) }; }
 function openExport() {
