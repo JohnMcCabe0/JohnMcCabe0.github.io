@@ -1,0 +1,32 @@
+/* Blog list, and the separate look for things built with AI */
+:root { --ai: #f0b64a; --rule: #51555d; --soft: #b9babd; --deep: #1d2129; }
+
+/* Big screens: grow the text with the window, so it doesn't end up tiny */
+@media (min-width: 1700px) { html { font-size: calc(13.5px + 0.5vw); } }
+
+/* The menu, the lists and the footer share one centred column */
+.masthead__inner-wrap, .page__footer footer { max-width: 58rem; }
+html #main { max-width: 58rem !important; width: auto !important; margin: 0 auto; padding-inline: 1em; }
+html #main.list { padding-block: 1em 3em; }
+
+.list h2 { margin: 2.2em 0 0.4em; padding: 0; border: 0; }
+.list h3 { margin: 0; font-size: 1.35em; }
+.list h3 a, .list h3 a:visited { color: inherit; text-decoration: none; }
+.list h3 a:hover { text-decoration: underline; }
+.list p { margin: 0.4em 0 0; }
+.list__head { margin-top: 2em; }
+.list__head h1 { margin: 0; font-size: 2.6em; line-height: 1.1; }
+
+.entry { padding: 1.3em 0; border-bottom: 1px solid var(--rule); }
+.entry:last-child { border-bottom: 0; }
+.entry__meta { color: var(--soft); font-size: 0.85em; }
+.topic { padding-left: 1.2em; }
+
+.ai-tag { display: inline-block; padding: 0 0.5em; border-radius: 4px; background: var(--ai); color: #1d1a12; font-size: 0.8em; font-weight: 700; white-space: nowrap; }
+.ai-note { padding: 0.8em 1em; border: 1px solid var(--ai); border-radius: 6px; }
+.ai-shelf { margin-top: 2.5em; padding: 1.5em; border: 1px solid var(--ai); border-radius: 8px; background: var(--deep); }
+.list .ai-shelf h2 { margin-top: 0; }
+.ai-list { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: 2em; margin-top: 1.5em; }
+.ai-shelf > .ai-list:first-child { margin-top: 0; }
+.list .ai-card h3 { margin-top: 0.3em; }
+.ai-card .btn { margin-top: 0.6em; }
