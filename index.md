@@ -4,10 +4,12 @@ title: "Random John Stuff"
 header:
   overlay_color: "#000"
   overlay_filter: "0.5"
-excerpt: "Dangerous to let me have a website — VBA macros, code notes, and browser games."
+excerpt: "Dangerous to let me have a website — VBA macros, code notes, browser games, and a video editor."
 actions:
   - label: "Play Football Game"
     url: "/Football-Game.html"
+  - label: "Open Cutting Room"
+    url: "/cutting-room/"
   - label: "Browse VBA Notes"
     url: "/vba-notes"
 feature_row:
