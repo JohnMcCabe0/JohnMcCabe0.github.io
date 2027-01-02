@@ -14,7 +14,8 @@ excerpt: "Drafts Outlook emails with attachments automatically from a spreadshee
 Sends multiple Outlook emails with attachments from the **`Mail and Macro`** sheet by looping through rows 2 to 8, then switches back to **`Update as needed`**.
 
 See example:
-[Email_Macro_Example.xlsm](https://github.com/user-attachments/files/37092090/Email_Macro_Example.xlsm)
+[Email_Macro_Example.xlsm](https://github.com/user-attachments/files/37092199/Email_Macro_Example.xlsm)
+
 
 ## How to Use / Caveats
 
