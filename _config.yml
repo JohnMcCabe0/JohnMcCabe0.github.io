@@ -9,6 +9,22 @@ plugins:
   - jekyll-feed
   - jekyll-seo-tag
 
-header_pages:
-  - vba-notes.md
-  - Football-GAme.html
+# Things made with AI live in _ai and get their own label and section, apart from the blog posts in _posts.
+collections:
+  ai:
+    output: true
+
+defaults:
+  - scope:
+      path: ""
+      type: posts
+    values:
+      layout: single
+      classes: wide
+      show_date: true
+  - scope:
+      path: ""
+      type: ai
+    values:
+      layout: ai
+      classes: wide

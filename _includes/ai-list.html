@@ -1,0 +1,11 @@
+{% assign things = site.ai | sort: "date" | reverse %}
+<div class="ai-list">
+{% for x in things %}
+<article class="ai-card">
+  <p><span class="ai-tag">AI-built</span></p>
+  <h3><a href="{{ x.url | relative_url }}">{{ x.title }}</a></h3>
+  <p>{{ x.excerpt | strip_html }}</p>
+  <p><a class="btn btn--primary" href="{{ x.open | relative_url }}">{{ x.open_label }}</a></p>
+</article>
+{% endfor %}
+</div>

@@ -127,7 +127,7 @@ async function boot() {
 // Two players take turns: P[cur] shows the clip under the playhead, the other one waits with the
 // next clip, and both run during a transition. A player holds either a video element or a photo.
 const view = $('view'), vctx = view.getContext('2d', { alpha: false });
-let playing = false, cur = 0, ac = null, pi = 0, lastNow = 0;
+let playing = false, cur = 0, ac = null, out = null, pi = 0, lastNow = 0;
 function makePlayer() {
   const v = document.createElement('video'), p = { v, src: null, img: null, want: null, sent: null, busy: false, ready: null, live: false };
   Object.assign(v, { preload: 'auto', playsInline: true }); v.setAttribute('playsinline', '');
@@ -142,7 +142,7 @@ const P = [makePlayer(), makePlayer()];
 const TP = new Map();
 const topPlayer = o => { if (!TP.has(o.id)) TP.set(o.id, makePlayer()); return TP.get(o.id); };
 const topsAt = t => S.overlays.filter(o => t >= o.start - 1e-6 && t < o.start + clipLen(o) - 1e-6);
-const wire = p => { if (p.g || !ac) return; p.g = ac.createGain(); p.g.gain.value = 0; ac.createMediaElementSource(p.v).connect(p.g).connect(ac.destination); };
+const wire = p => { if (p.g || !ac) return; p.g = ac.createGain(); p.g.gain.value = 0; ac.createMediaElementSource(p.v).connect(p.g).connect(out); };
 function dropTops() { for (const [id, p] of TP) if (!S.overlays.some(o => o.id === id)) { p.v.pause(); p.v.removeAttribute('src'); p.v.load(); p.v.remove(); TP.delete(id); } }
 function syncTops() {
   for (const o of S.overlays) {
@@ -206,7 +206,7 @@ function draw() {
 
 function audioOn() {
   if (!ac) {
-    ac = new (window.AudioContext || window.webkitAudioContext)();
+    ac = new (window.AudioContext || window.webkitAudioContext)(); out = ac.createGain(); out.connect(ac.destination);
     P.forEach(wire);
   }
   if (ac.state !== 'running') ac.resume();
@@ -216,7 +216,7 @@ function syncMusic() {
   for (const [id, m] of music) if (!S.audio.some(x => x.id === id)) { m.el.pause(); music.delete(id); }
   for (const x of S.audio) {
     let m = music.get(x.id);
-    if (!m || m.src !== x.src) { m?.el.pause(); const el = new Audio(sources.get(x.src).url); el.preload = 'auto'; m = { el, src: x.src, g: ac.createGain() }; ac.createMediaElementSource(el).connect(m.g).connect(ac.destination); music.set(x.id, m); }
+    if (!m || m.src !== x.src) { m?.el.pause(); const el = new Audio(sources.get(x.src).url); el.preload = 'auto'; m = { el, src: x.src, g: ac.createGain() }; ac.createMediaElementSource(el).connect(m.g).connect(out); music.set(x.id, m); }
     const local = T - x.start, len = x.out - x.in, on = playing && local >= 0 && local < len && !x.mute && (P[cur].img || !P[cur].v.seeking);
     if (on) {
       const want = x.in + local;
@@ -248,6 +248,7 @@ function play() {
   overlay(); requestAnimationFrame(tick);
 }
 function pause() {
+  if (rec?.on) { const was = playing; finishTake(); if (!was) return; }
   if (!playing) return;
   playing = false; P.forEach(p => { p.v.pause(); p.ready = null; p.live = false; }); for (const p of TP.values()) p.v.pause(); for (const m of music.values()) m.el.pause();
   $('playicon').setAttribute('d', 'M7 4v16l13-8z'); $('play').setAttribute('aria-label', 'Play');
@@ -268,6 +269,7 @@ function tick(now) {
     pi++; prep(pi + 1);
   }
   P[cur].g.gain.value = E.soundGain(S, pi, T - st[pi]); P[1 - cur].g.gain.value = P[1 - cur].live ? E.soundGain(S, pi + 1, T - st[pi + 1]) : 0;
+  if (rec?.on) follower();
   syncMusic(); syncTops(); draw(); moveHead(true); requestAnimationFrame(tick);
 }
 
@@ -398,7 +400,7 @@ function paintLanes() {
   }
   g.globalAlpha = .1; for (const [y, h] of [[RULER, L.oy - RULER - 6], ...(L.no ? [[L.oy, L.vy - L.oy - 6]] : []), [L.vy, VH], [L.ay, L.h - L.ay - 12]]) g.fillRect(0, y, W, h); g.globalAlpha = 1;
   if (!S.texts.length && S.clips.length) g.fillText('Text', 18, RULER + TH / 2 + 1);
-  if (!S.audio.length && S.clips.length) g.fillText('Music and voice-over', 18, L.ay + AH / 2 + 1);
+  if (!S.audio.length && S.clips.length) g.fillText('Music and voice', 18, L.ay + AH / 2 + 1);
   const wave = (x, src, l, w, mid, half, speed, both) => { // level at each pixel, with volume and fades applied
     if (!src.peaks) return; const len = (x.out - x.in) / speed; g.beginPath();
     for (let px = Math.max(0, Math.floor(-l)); px < w && l + px < W; px += 2) {
@@ -443,6 +445,7 @@ $('zoom').addEventListener('input', e => zoomTo(fitPps() * Math.pow(maxPps / fit
 $('fit').addEventListener('click', () => { fitted = true; timeline(); tl.scrollLeft = 0; });
 
 function select(type, id) {
+  if (rec) closeMic();
   sel = type ? { type, id } : null;
   const c = clip();
   if (c && ['Crop', 'Effects', 'Colour'].includes(tab) && !within(c)) { refresh(); return seek(startOf(c) + E.trLen(S, S.clips.indexOf(c)) + .01); }
@@ -550,7 +553,8 @@ const ACT = {
   addsticker() { pause(); show('stickset'); $('dlg').showModal(); },
   addtop() { pick('video/*,image/*,.mkv,.mov', true); },
   addmusic() { pick('audio/*,.m4a'); }, add() { pick('video/*,audio/*,image/*,.mkv,.mov,.m4a'); }, add2() { ACT.add(); }, sample: loadSample,
-  undo: () => travel(-1), redo: () => travel(1), play: () => playing ? pause() : play(), export: openExport,
+  voice() { pause(); rec ? closeMic() : openMic(); refresh(); },
+  undo: () => travel(-1), redo: () => travel(1), play: () => rec?.count ? micClick('stop') : playing || rec?.on ? pause() : play(), export: openExport,
   async saveframe() {
     if (!S.clips.length) return; pause(); await new Promise(r => setTimeout(r, 120));
     const [w, h] = E.outputSize(S, sources), cv = Object.assign(document.createElement('canvas'), { width: w, height: h }), a = at(T);
@@ -632,9 +636,10 @@ function panel() {
   const x = item(), el = $('panel'); if (x && clip()) { const ok = tabsFor(x); if (!ok.includes(tab)) tab = ok[0]; }
   const focus = document.activeElement?.id; let h = '';
   if (!S.clips.length) h = '<p class="name">Nothing to edit yet</p><p class="note">Settings for the clip you select appear here.</p>';
+  else if (rec) h = micPanel();
   else if (!x) h = `<p class="name">Whole video</p>${frameTab()}<p class="note">Select a clip, some text or music on the timeline to change it.</p>`;
   else if (sel.type !== 'audio' && sel.type !== 'texts') h = `<p class="name">${esc(sources.get(x.src).name)}</p><div class="tabs" role="tablist">${tabsFor(x).map(t => `<button role="tab" id="tab-${t}" data-tab="${t}" aria-selected="${t === tab}">${t}</button>`).join('')}</div>${TABS[tab](x)}`;
-  else if (sel.type === 'audio') h = `<p class="name">${esc(sources.get(x.src).name)}</p>${sound(x)}${inout(x)}<p class="note">Drag it along the timeline to change when it starts. Sound past the end of the last clip is left out.</p>`;
+  else if (sel.type === 'audio') h = `<p class="name">${esc(sources.get(x.src).name)}</p>${sound(x)}${inout(x)}<p class="note">Drag it along the timeline to change when it starts. Sound past the end of the last clip is left out.</p>${x.voice ? '<div class="row"><button data-mic="again">Record this again</button></div>' : ''}`;
   else h = `<p class="name">${x.cl ? 'Caption' : 'Text'}</p><label>Words<textarea id="f-text" data-k="text" rows="2">${esc(x.text)}</textarea></label>${range('size', 'Size', 2, 60, .5, x.size, Math.round(x.size))}
     <div class="two">${choose('font', 'Typeface', [['Barlow', 'Barlow'], ['Anton', 'Anton'], ['Playfair Display', 'Playfair'], ['Permanent Marker', 'Marker']], x.font)}${choose('style', 'Style', [['plain', 'Plain'], ['shadow', 'Shadow'], ['outline', 'Outline'], ['box', 'Box']], x.style)}</div>
     <label>Colour<input id="f-color" data-k="color" type="color" value="${x.color}"></label>${choose('anim', 'Animation', E.ANIMS, x.anim)}${x.cl ? check('capall', 'Change the style of every caption', capAll) : ''}<p class="note">Drag the words on the preview to place them.${x.cl ? ' Captions follow their clip when you edit it.' : ''}</p>${x.cl ? '<div class="row"><button data-act="nocaps">Delete every caption</button></div>' : ''}`;
@@ -651,6 +656,7 @@ function looksSoon() { if (tab !== 'Effects' || looksWait) return; looksWait = s
 let capAll = true; const STYLE = ['x', 'y', 'size', 'font', 'style', 'color', 'anim'];
 const shareStyle = x => { if (x?.cl && capAll) for (const o of S.texts) if (o.cl && o !== x) for (const k of STYLE) o[k] = x[k]; };
 $('panel').addEventListener('input', e => {
+  if (e.target.dataset.rec) return micSet(e.target);
   const k = e.target.dataset.k, x = item(); if (!k || ['tin', 'tout', 'len'].includes(k)) return;
   const v = e.target.type === 'checkbox' ? e.target.checked : e.target.type === 'range' ? +e.target.value : e.target.value;
   if (k === 'ratio' || k === 'bg') S[k] = v; else if (!x) return;
@@ -710,6 +716,7 @@ const PACT = {
 };
 $('panel').addEventListener('click', e => {
   const b = e.target.closest('button'), c = item(); if (!b) return; const d = b.dataset;
+  if (d.mic) return micClick(d.mic);
   if (d.tab) { pause(); tab = d.tab; select(sel.type, sel.id); return; }
   pause();
   if (d.do === 'reverse') return reverseClip(c);
@@ -792,7 +799,7 @@ function refresh() {
   dropTops(); if (picking && tab !== 'Cut out') { picking = false; $('stage').classList.remove('picking'); }
   const has = S.clips.length > 0; $('empty').hidden = has; $('frame').hidden = !has;
   $('undo').disabled = hi === 0; $('redo').disabled = hi >= hist.length - 1;
-  for (const k of ['export', 'play', 'split', 'addtext', 'saveframe', 'addmusic', 'addtop', 'addsticker', 'freeze', 'captions']) $(k).disabled = !has; $('dup').disabled = $('del').disabled = !item();
+  for (const k of ['export', 'play', 'split', 'addtext', 'saveframe', 'addmusic', 'addtop', 'addsticker', 'voice', 'freeze', 'captions']) $(k).disabled = !has; $('dup').disabled = $('del').disabled = !item();
   panel(); timeline(); E.loadFonts(S).then(() => { if (!playing) draw(); });
 }
 
@@ -805,7 +812,7 @@ window.addEventListener('keydown', e => {
   const run = mod ? { z: () => e.shiftKey ? ACT.redo() : ACT.undo(), y: ACT.redo, d: ACT.dup }[k]
     : t.type === 'range' && k.startsWith('arrow') ? null
     : { ' ': t.matches?.('button') ? null : ACT.play, k: ACT.play, s: ACT.split, t: ACT.addtext, delete: ACT.del, backspace: ACT.del, arrowleft: () => step(e.shiftKey ? -1 : -fr), arrowright: () => step(e.shiftKey ? 1 : fr), home: () => step(-1e9), end: () => step(1e9),
-      f: ACT.freeze, c: ACT.captions, i: () => clip() && (PACT.inhere(clip()), commit(), seek(T)), o: () => clip() && (PACT.outhere(clip()), commit(), seek(T)), '=': () => zoomTo(pps * 1.4), '+': () => zoomTo(pps * 1.4), '-': () => zoomTo(pps / 1.4), escape: () => select(null) }[k];
+      f: ACT.freeze, r: ACT.voice, c: ACT.captions, i: () => clip() && (PACT.inhere(clip()), commit(), seek(T)), o: () => clip() && (PACT.outhere(clip()), commit(), seek(T)), '=': () => zoomTo(pps * 1.4), '+': () => zoomTo(pps * 1.4), '-': () => zoomTo(pps / 1.4), escape: () => select(null) }[k];
   if (run) { e.preventDefault(); run(); }
 });
 let depth = 0; const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files');
@@ -852,6 +859,78 @@ $('stickset').addEventListener('click', async e => {
   if (b.id === 'sphoto') { $('dlg').close(); pick('image/*,video/*', 'cut'); } if (b.id === 'sfile') { $('dlg').close(); pick('image/*', 'sticker'); } if (b.id === 'sclose') $('dlg').close();
   if (b.id === 'sown') { const v = $('semoji').value.trim(); if (v) stickEmoji([...new Intl.Segmenter().segment(v)][0].segment); else $('semoji').focus(); }
 });
+
+// ---------- voice ----------
+
+// Recording happens with the panel open and the preview in view, so you can talk along to the video.
+// rec: {stream, node, meter, blocks, on, count, from, t0, began, ...} while the microphone is open.
+let rec = null; const micOpts = { play: true, hush: true, clean: true, device: '' };
+const RATE = () => ac.sampleRate;
+async function openMic() {
+  sel = null; audioOn(); const me = rec = { state: 'asking', blocks: [], on: false, peak: 0, heard: false }; refresh();
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'Missing' });
+    const c = micOpts.clean, stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(micOpts.device ? { deviceId: { exact: micOpts.device } } : {}), noiseSuppression: c, echoCancellation: c, autoGainControl: c, channelCount: { ideal: 1 } } });
+    if (rec !== me) return stream.getTracks().forEach(t => t.stop());
+    me.stream = stream; await ac.resume(); if (!ac.hasTake) { await ac.audioWorklet.addModule('recorder-worklet.js'); ac.hasTake = true; } if (rec !== me) return stream.getTracks().forEach(t => t.stop());
+    me.input = ac.createMediaStreamSource(stream); me.node = new AudioWorkletNode(ac, 'take', { numberOfOutputs: 1 }); me.input.connect(me.node); const mute = me.mute = ac.createGain(); mute.gain.value = 0; me.node.connect(mute).connect(ac.destination);
+    me.node.port.onmessage = ({ data }) => { if (rec !== me) return; let p = 0; for (const v of data.d) p = Math.max(p, Math.abs(v)); me.peak = Math.max(p, me.peak * .82); if (p > .02) me.heard = true; if (me.on || me.count || me.tail) { const q = new Int16Array(data.d.length); for (let i = 0; i < q.length; i++) q[i] = clamp(data.d[i], -1, 1) * 32767; me.blocks.push({ t: data.t, q }); } };
+    stream.getAudioTracks()[0].addEventListener('ended', () => { if (rec === me) { if (me.on) pause(); else closeMic(); toast('The microphone was disconnected.'); refresh(); } });
+    me.list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'audioinput' && d.deviceId); me.state = 'ready'; me.opened = performance.now(); refresh(); meter(me);
+  } catch (e) {
+    if (rec !== me) return; me.stream?.getTracks().forEach(t => t.stop()); me.state = 'error'; if (!['NotAllowedError', 'NotFoundError', 'NotReadableError', 'Missing'].includes(e.name)) console.warn(e);
+    me.error = { NotAllowedError: 'This page isn’t allowed to use the microphone. Allow it in your browser, usually from the icon beside the address, then try again.', NotFoundError: 'No microphone was found. Plug one in, then try again.', NotReadableError: 'The microphone is busy in another app. Close that app, then try again.', OverconstrainedError: 'That microphone isn’t there any more. Try again to use another.', Missing: 'This browser doesn’t let pages record sound.' }[e.name] || 'The microphone couldn’t be opened. Try again.'; if (e.name === 'OverconstrainedError') micOpts.device = ''; refresh();
+  }
+}
+function closeMic() { const r = rec; rec = null; if (!r) return; clearTimeout(r.timer); r.stream?.getTracks().forEach(t => t.stop()); r.input?.disconnect(); r.node?.disconnect(); r.mute?.disconnect(); if (out) out.gain.value = 1; $('count').hidden = true; $('recbar').hidden = true; }
+function meter(me) {
+  if (rec !== me) return; const el = $('level'); if (el) { el.firstChild.style.width = Math.min(100, Math.sqrt(me.peak) * 105) + '%'; el.classList.toggle('loud', me.peak > .97); me.peak *= .97; }
+  const q = $('quiet'); if (q) q.hidden = me.heard || performance.now() - me.opened < 4000; if (me.on && !micOpts.play) follower(); const t = $('rectime'); if (t && me.on) t.textContent = fmt(ac.currentTime - me.began, false); requestAnimationFrame(() => meter(me));
+}
+function micPanel() {
+  const r = rec, head = '<p class="name">Record your voice</p>', shut = '<button data-mic="close">Close</button>';
+  if (r.state === 'asking') return head + `<p class="note">Your browser may ask whether this page can use the microphone.</p><div class="row">${shut}</div>`;
+  if (r.state === 'error') return head + `<p class="warn">${r.error}</p><div class="row">${shut}<button data-mic="retry" class="main">Try again</button></div>`;
+  const level = `<div><p class="note">Level</p><div id="level"><i></i></div></div><p class="note" id="quiet" hidden>Nothing is coming through. Check that the right microphone is chosen and isn’t muted.</p>`;
+  if (r.on || r.count) return head + `<p class="rectime"><span class="dot"></span><span id="rectime">${r.on ? '0:00' : 'Get ready'}</span></p>${level}<div class="row"><button data-mic="stop" class="main">${r.on ? 'Stop' : 'Cancel'}</button></div><p class="note">${micOpts.play ? 'It stops by itself at the end of the video.' : 'The video stays still while you talk.'} Space also stops it.</p>`;
+  const flag = (k, label) => `<label class="check"><input data-rec="${k}" type="checkbox" ${micOpts[k] ? 'checked' : ''}>${label}</label>`;
+  return head + `${r.list.length > 1 ? `<label>Microphone<select data-rec="device">${r.list.map((d, i) => `<option value="${esc(d.deviceId)}" ${d.deviceId === (micOpts.device || r.stream.getAudioTracks()[0].getSettings().deviceId) ? 'selected' : ''}>${esc(d.label || 'Microphone ' + (i + 1))}</option>`).join('')}</select></label>` : ''}${level}
+    <div class="row"><button data-mic="go" class="main big">Start recording</button></div><p class="note">It counts down from 3, then records from the playhead, at ${fmt(T >= total() - .1 ? 0 : T)}.</p>
+    ${flag('play', 'Play the video while I record')}${micOpts.play ? flag('hush', 'Silence the video while I record') : ''}${micOpts.play ? '<p class="note">Wearing headphones? Turn that off to hear the video as you talk.</p>' : ''}${flag('clean', 'Reduce background noise')}<div class="row">${shut}</div>`;
+}
+function micSet(el) { const k = el.dataset.rec; micOpts[k] = el.type === 'checkbox' ? el.checked : el.value; if (k === 'clean' || k === 'device') { closeMic(); openMic(); } else panel(); }
+function micClick(what) {
+  if (what === 'close') { closeMic(); return refresh(); } if (what === 'retry') { closeMic(); return openMic(); }
+  if (what === 'again') { const x = item(); pause(); S.audio.splice(S.audio.indexOf(x), 1); commit(); seek(x.start); return openMic(); }
+  if (what === 'stop') { if (rec.on) return pause(); clearTimeout(rec.timer); rec.count = 0; rec.blocks = []; $('count').hidden = true; return refresh(); }
+  if (what === 'go') { audioOn(); if (T >= total() - .1) seek(0); rec.blocks = []; countdown(3); }
+}
+function countdown(n) { const me = rec; me.count = n; $('count').hidden = false; $('count').textContent = n; if (n === 3) refresh(); me.timer = setTimeout(() => { if (rec !== me) return; if (n > 1) return countdown(n - 1); me.count = 0; $('count').hidden = true; startTake(me); }, 800); }
+function startTake(me) {
+  me.on = true; me.from = T; me.began = ac.currentTime; me.sync = null; if (micOpts.play) { out.gain.value = micOpts.hush ? 0 : 1; play(); } refresh(); follower();
+}
+// Notes when the video really started moving, so the voice lines up with what was on screen, and draws the take as it grows.
+function follower() {
+  const r = rec; if (!r?.on) return; const gone = micOpts.play ? T - r.from : ac.currentTime - r.began;
+  if (micOpts.play && !r.sync && gone > .15) r.sync = ac.currentTime - gone;
+  const L = layout(), b = $('recbar'); b.hidden = false; b.style.cssText = `left:${X(r.from)}px;top:${L.ay + (L.h - L.ay - 8 > AH + 4 || S.audio.length ? Math.max(0, ...L.ar.map(v => v + 1)) * (AH + 4) : 0)}px;width:${Math.max(2, gone * pps)}px;height:${AH}px`;
+}
+function wav(blocks, rate) {
+  const n = blocks.reduce((a, b) => a + b.q.length, 0), h = new DataView(new ArrayBuffer(44)), w = (o, s) => [...s].forEach((c, i) => h.setUint8(o + i, c.charCodeAt(0)));
+  w(0, 'RIFF'); h.setUint32(4, 36 + n * 2, true); w(8, 'WAVEfmt '); h.setUint32(16, 16, true); h.setUint16(20, 1, true); h.setUint16(22, 1, true); h.setUint32(24, rate, true); h.setUint32(28, rate * 2, true); h.setUint16(32, 2, true); h.setUint16(34, 16, true); w(36, 'data'); h.setUint32(40, n * 2, true);
+  return new Blob([h, ...blocks.map(b => b.q)], { type: 'audio/wav' });
+}
+async function finishTake() {
+  const r = rec; if (!r?.on) return; r.on = false; r.tail = true; const end = ac.currentTime, from = r.from; await new Promise(ok => setTimeout(ok, 120)); // the last words are still on their way
+  const late = r.stream.getAudioTracks()[0]?.getSettings?.().latency || 0, blocks = r.blocks, start = (r.sync ?? r.began) + late; closeMic();
+  const t0 = blocks[0]?.t, len = end + late - start; if (t0 === undefined || len < .3) { refresh(); return toast('That was too short to keep.'); }
+  const id = uid(), n = 1 + Math.max(0, ...[...sources.values()].map(s => +(/^Voice (\d+)\.wav$/.exec(s.name)?.[1] || 0))), file = new File([wav(blocks, RATE())], `Voice ${n}.wav`, { type: 'audio/wav' });
+  try {
+    const src = await addSource(id, file); dbDo('files', 'readwrite', s => s.put(file, id));
+    const a = clamp(start - t0, 0, src.dur), x = { id: uid(), src: id, start: from, in: a, out: clamp(a + len, a + .1, src.dur), vol: 1, mute: false, fi: 0, fo: 0, voice: true };
+    S.audio.push(x); sel = { type: 'audio', id: x.id }; commit(); seek(from); toast('Recorded. Press play to hear it with the video.', 5000);
+  } catch (e) { console.warn(e); refresh(); toast('The recording couldn’t be saved. ' + (e.message || '')); }
+}
 
 // ---------- captions ----------
 

@@ -1,9 +1,12 @@
 ---
-layout: single
 title: "Cutting Room"
 date: 2027-01-01
-classes: wide
-categories: [video]
+permalink: /video/2027/01/01/cutting-room
+excerpt: "A video editor in your browser: trim, crop, change speed, layer videos, stick things to moving heads, record your voice, add effects, captions and music, then export."
+open: /cutting-room/
+open_label: "Open Cutting Room"
+image: /assets/images/cutting-room.jpg
+image_alt: "Cutting Room with a sailing clip open and the timeline below"
 ---
 
 A video editor that runs in your browser. Your videos stay on your device and nothing is uploaded.
@@ -19,7 +22,8 @@ A video editor that runs in your browser. Your videos stay on your device and no
 | **Trim** | Cut clips down, split, duplicate and reorder them, or freeze a frame |
 | **Crop** | Drag a crop box or pick a shape, rotate and flip |
 | **Speed** | 0.1× to 8× with voices kept at their normal pitch, or play backwards |
-| **Audio** | Volume, mute, fades, music and voice-overs |
+| **Audio** | Volume, mute, fades and your own music |
+| **Voice** | Record yourself talking along to the video, with a countdown and background noise reduction |
 | **Effects** | Ten looks, thirteen effects such as VHS, glitch and old film, and slow zooms and pans |
 | **Transitions** | Crossfade, dip to black, flash, push, wipe, circle and zoom |
 | **Overlay** | Put a video or photo on top of another, in a corner, a circle or the whole frame |
