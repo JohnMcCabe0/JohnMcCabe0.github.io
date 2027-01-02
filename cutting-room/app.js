@@ -78,7 +78,7 @@ async function importFiles(files, onTop) {
         last = newClip(id, 0, src.kind === 'image' ? 4 : src.dur, src.kind === 'image' ? { move: 'in', fit: 'fill' } : {}); S.clips.push(last); sel = { type: 'clips', id: last.id };
       } else {
         const room = total() - T > .5 ? T : 0;
-        last = { id: uid(), src: id, start: room, in: 0, out: Math.min(src.dur, total() - room), vol: 1, mute: false, fi: 0, fo: 1 };
+        last = { id: uid(), src: id, start: room, in: 0, out: Math.min(src.dur, total() - room), vol: 1, mute: false, fi: 0, fo: 1, ...(onTop?.lib ? { lib: onTop.lib, vol: .6, fo: Math.min(2, total() - room) } : {}) };
         S.audio.push(last); sel = { type: 'audio', id: last.id };
       }
       added++; dbDo('files', 'readwrite', s => s.put(f, id));
@@ -552,7 +552,7 @@ const ACT = {
   },
   addsticker() { pause(); show('stickset'); $('dlg').showModal(); },
   addtop() { pick('video/*,image/*,.mkv,.mov', true); },
-  addmusic() { pick('audio/*,.m4a'); }, add() { pick('video/*,audio/*,image/*,.mkv,.mov,.m4a'); }, add2() { ACT.add(); }, sample: loadSample,
+  addmusic() { pause(); show('musicset'); $('dlg').showModal(); library(); }, add() { pick('video/*,audio/*,image/*,.mkv,.mov,.m4a'); }, add2() { ACT.add(); }, sample: loadSample,
   voice() { pause(); rec ? closeMic() : openMic(); refresh(); },
   undo: () => travel(-1), redo: () => travel(1), play: () => rec?.count ? micClick('stop') : playing || rec?.on ? pause() : play(), export: openExport,
   async saveframe() {
@@ -639,7 +639,7 @@ function panel() {
   else if (rec) h = micPanel();
   else if (!x) h = `<p class="name">Whole video</p>${frameTab()}<p class="note">Select a clip, some text or music on the timeline to change it.</p>`;
   else if (sel.type !== 'audio' && sel.type !== 'texts') h = `<p class="name">${esc(sources.get(x.src).name)}</p><div class="tabs" role="tablist">${tabsFor(x).map(t => `<button role="tab" id="tab-${t}" data-tab="${t}" aria-selected="${t === tab}">${t}</button>`).join('')}</div>${TABS[tab](x)}`;
-  else if (sel.type === 'audio') h = `<p class="name">${esc(sources.get(x.src).name)}</p>${sound(x)}${inout(x)}<p class="note">Drag it along the timeline to change when it starts. Sound past the end of the last clip is left out.</p>${x.voice ? '<div class="row"><button data-mic="again">Record this again</button></div>' : ''}`;
+  else if (sel.type === 'audio') h = `<p class="name">${esc(sources.get(x.src).name)}</p>${sound(x)}${inout(x)}<p class="note">Drag it along the timeline to change when it starts. Sound past the end of the last clip is left out.</p>${x.lib ? `<p class="note">By Kevin MacLeod. It’s free to use as long as you credit it where you share the video.</p><div class="row"><button data-credit>Copy the credit</button></div>` : ''}${x.voice ? '<div class="row"><button data-mic="again">Record this again</button></div>' : ''}`;
   else h = `<p class="name">${x.cl ? 'Caption' : 'Text'}</p><label>Words<textarea id="f-text" data-k="text" rows="2">${esc(x.text)}</textarea></label>${range('size', 'Size', 2, 60, .5, x.size, Math.round(x.size))}
     <div class="two">${choose('font', 'Typeface', [['Barlow', 'Barlow'], ['Anton', 'Anton'], ['Playfair Display', 'Playfair'], ['Permanent Marker', 'Marker']], x.font)}${choose('style', 'Style', [['plain', 'Plain'], ['shadow', 'Shadow'], ['outline', 'Outline'], ['box', 'Box']], x.style)}</div>
     <label>Colour<input id="f-color" data-k="color" type="color" value="${x.color}"></label>${choose('anim', 'Animation', E.ANIMS, x.anim)}${x.cl ? check('capall', 'Change the style of every caption', capAll) : ''}<p class="note">Drag the words on the preview to place them.${x.cl ? ' Captions follow their clip when you edit it.' : ''}</p>${x.cl ? '<div class="row"><button data-act="nocaps">Delete every caption</button></div>' : ''}`;
@@ -717,6 +717,7 @@ const PACT = {
 $('panel').addEventListener('click', e => {
   const b = e.target.closest('button'), c = item(); if (!b) return; const d = b.dataset;
   if (d.mic) return micClick(d.mic);
+  if ('credit' in d) return copyText(credit(item().lib), null, toast);
   if (d.tab) { pause(); tab = d.tab; select(sel.type, sel.id); return; }
   pause();
   if (d.do === 'reverse') return reverseClip(c);
@@ -860,6 +861,39 @@ $('stickset').addEventListener('click', async e => {
   if (b.id === 'sown') { const v = $('semoji').value.trim(); if (v) stickEmoji([...new Intl.Segmenter().segment(v)][0].segment); else $('semoji').focus(); }
 });
 
+// ---------- music library ----------
+
+// Kevin MacLeod's music, CC BY 4.0: free to use, edited or not, with this credit beside the video. The wording is the one his site gives.
+const credit = t => `"${t}" Kevin MacLeod (incompetech.com)\nLicensed under Creative Commons: By Attribution 4.0 License\nhttp://creativecommons.org/licenses/by/4.0/`;
+const credits = () => [...new Set(S.audio.filter(x => x.lib && !x.mute && x.vol > 0 && x.start < total()).map(x => x.lib))].map(credit).join('\n\n');
+let tracks = null, mood = 'All', trial = null;
+async function library() {
+  if (!tracks) {
+    $('tracks').innerHTML = '<p class="note">Loading the music…</p>';
+    try { const r = await fetch('music/list.json?v=7'); if (!r.ok) throw new Error(r.status); tracks = await r.json(); } catch (e) { console.warn(e); $('tracks').innerHTML = '<p class="note">The music list couldn’t be loaded. You can still use your own music.</p>'; return; }
+  }
+  $('moods').innerHTML = ['All', ...new Set(tracks.map(t => t.mood))].map(m => `<button type="button" data-mood="${m}" aria-pressed="${m === mood}">${m}</button>`).join('');
+  $('tracks').innerHTML = tracks.map((t, i) => mood !== 'All' && t.mood !== mood ? '' : `<div class="track"><button type="button" class="icon" data-try="${i}" aria-label="Listen to ${esc(t.title)}">${PLAY}</button><div><b>${esc(t.title)}</b><p class="note">${fmt(t.dur, false)}, ${esc(t.feel.join(', ').toLowerCase())}</p></div><button type="button" data-use="${i}" aria-label="Add ${esc(t.title)}">Add</button></div>`).join('');
+  hush();
+}
+const PLAY = '<svg viewBox="0 0 24 24"><path class="fill" d="M7 4v16l13-8z"/></svg>', PAUSE = '<svg viewBox="0 0 24 24"><path class="fill" d="M6 4h4v16H6zM14 4h4v16h-4z"/></svg>';
+function hush() { if (trial) { trial.el.pause(); trial.b.innerHTML = PLAY; trial = null; } }
+async function copyText(text, box, say) { try { await navigator.clipboard.writeText(text); say('Credit copied. Paste it where you share the video.'); } catch { if (box) { box.focus(); box.select(); say('Press Ctrl+C to copy the credit.'); } else say(text, 15000); } }
+$('musicset').addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return; const d = b.dataset;
+  if (d.mood) { mood = d.mood; library(); return $('moods').querySelector('[aria-pressed=true]').focus(); }
+  if (b.id === 'mclose') return $('dlg').close();
+  if (b.id === 'mown') { $('dlg').close(); return pick('audio/*,.m4a'); }
+  if (d.try) { const same = trial?.b === b; hush(); if (same) return; const el = new Audio('music/' + tracks[d.try].file), me = trial = { el, b }; b.innerHTML = PAUSE; el.onended = () => trial === me && hush(); return el.play().catch(err => { if (trial === me) { hush(); if (err.name !== 'AbortError') b.nextElementSibling.lastChild.textContent = 'This one couldn’t be played. Try another.'; } }); }
+  if (d.use) {
+    const t = tracks[d.use]; hush(); b.disabled = true; b.textContent = 'Adding…';
+    try { const r = await fetch('music/' + t.file); if (!r.ok) throw new Error(r.status); const f = new File([await r.blob()], t.title + '.mp3', { type: 'audio/mpeg' }); if (!$('dlg').open) return; $('dlg').close(); await importFiles([f], { lib: t.title }); }
+    catch (err) { console.warn(err); b.disabled = false; b.textContent = 'Try again'; }
+  }
+});
+$('dlg').addEventListener('close', hush);
+$('xcopy').addEventListener('click', () => copyText($('xcredits').value, $('xcredits'), m => $('xcopied').textContent = m));
+
 // ---------- voice ----------
 
 // Recording happens with the panel open and the preview in view, so you can talk along to the video.
@@ -872,7 +906,7 @@ async function openMic() {
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'Missing' });
     const c = micOpts.clean, stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(micOpts.device ? { deviceId: { exact: micOpts.device } } : {}), noiseSuppression: c, echoCancellation: c, autoGainControl: c, channelCount: { ideal: 1 } } });
     if (rec !== me) return stream.getTracks().forEach(t => t.stop());
-    me.stream = stream; await ac.resume(); if (!ac.hasTake) { await ac.audioWorklet.addModule('recorder-worklet.js'); ac.hasTake = true; } if (rec !== me) return stream.getTracks().forEach(t => t.stop());
+    me.stream = stream; await ac.resume(); if (!ac.hasTake) { await ac.audioWorklet.addModule('recorder-worklet.js?v=7'); ac.hasTake = true; } if (rec !== me) return stream.getTracks().forEach(t => t.stop());
     me.input = ac.createMediaStreamSource(stream); me.node = new AudioWorkletNode(ac, 'take', { numberOfOutputs: 1 }); me.input.connect(me.node); const mute = me.mute = ac.createGain(); mute.gain.value = 0; me.node.connect(mute).connect(ac.destination);
     me.node.port.onmessage = ({ data }) => { if (rec !== me) return; let p = 0; for (const v of data.d) p = Math.max(p, Math.abs(v)); me.peak = Math.max(p, me.peak * .82); if (p > .02) me.heard = true; if (me.on || me.count || me.tail) { const q = new Int16Array(data.d.length); for (let i = 0; i < q.length; i++) q[i] = clamp(data.d[i], -1, 1) * 32767; me.blocks.push({ t: data.t, q }); } };
     stream.getAudioTracks()[0].addEventListener('ended', () => { if (rec === me) { if (me.on) pause(); else closeMic(); toast('The microphone was disconnected.'); refresh(); } });
@@ -1015,7 +1049,7 @@ async function busy(title, fn, back) {
 }
 
 let job = null, result = null;
-const show = id => { for (const k of ['setup', 'capset', 'stickset', 'working', 'done']) $(k).hidden = k !== id; };
+const show = id => { for (const k of ['setup', 'capset', 'stickset', 'musicset', 'working', 'done']) $(k).hidden = k !== id; };
 const mb = b => b < 1e6 ? Math.max(1, Math.round(b / 1e3)) + ' KB' : b < 1e9 ? (b / 1e6).toFixed(b < 1e7 ? 1 : 0) + ' MB' : (b / 1e9).toFixed(1) + ' GB';
 function exportOpts() { const [W, H] = E.outputSize(S, sources, +$('xsize').value), fps = +$('xfps').value; return { format: $('xformat').value, W, H, fps, bitrate: E.videoBitrate(W, H, fps, $('xq').value) }; }
 function openExport() {
@@ -1052,7 +1086,7 @@ $('xgo').addEventListener('click', async () => {
     } });
     if (result) URL.revokeObjectURL(result.url);
     const name = ($('xname').value.trim() || 'My video').replace(/[\\/:*?"<>|]/g, '-').replace(/\.(mp4|webm)$/i, '') + '.' + o.format;
-    result = { blob, name, url: URL.createObjectURL(blob) }; $('xvideo').src = result.url; $('xdone').textContent = `${name}, ${o.W} × ${o.H}, ${mb(blob.size)}`; show('done');
+    result = { blob, name, url: URL.createObjectURL(blob) }; $('xvideo').src = result.url; $('xdone').textContent = `${name}, ${o.W} × ${o.H}, ${mb(blob.size)}`; $('xcredit').hidden = !credits(); $('xcredits').value = credits(); show('done');
   } catch (e) {
     show('setup'); if (e.name !== 'AbortError') { console.error(e); $('xinfo').className = 'warn'; $('xinfo').textContent = e.message || 'The export failed. Try a smaller size.'; }
   } finally { job = null; }

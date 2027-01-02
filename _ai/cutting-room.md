@@ -22,7 +22,8 @@ A video editor that runs in your browser. Your videos stay on your device and no
 | **Trim** | Cut clips down, split, duplicate and reorder them, or freeze a frame |
 | **Crop** | Drag a crop box or pick a shape, rotate and flip |
 | **Speed** | 0.1× to 8× with voices kept at their normal pitch, or play backwards |
-| **Audio** | Volume, mute, fades and your own music |
+| **Music** | 28 tracks sorted by mood, or add your own |
+| **Audio** | Volume, mute and fades |
 | **Voice** | Record yourself talking along to the video, with a countdown and background noise reduction |
 | **Effects** | Ten looks, thirteen effects such as VHS, glitch and old film, and slow zooms and pans |
 | **Transitions** | Crossfade, dip to black, flash, push, wipe, circle and zoom |
@@ -35,6 +36,7 @@ A video editor that runs in your browser. Your videos stay on your device and no
 
 ## Good to know
 
+- The music isn’t AI. It’s by [Kevin MacLeod](https://incompetech.com), licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) and saved here as smaller files. Credit him wherever you share a video that uses it. The editor gives you the wording after you export.
 - It opens with sample clips to play with. Adding your own video replaces them.
 - It works best in a recent Chrome or Edge on a computer.
 - Automatic captions download a speech model the first time you use them. The listening happens on your device.

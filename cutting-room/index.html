@@ -7,7 +7,7 @@
 <meta name="claude:search" content="A video editor that runs in the browser. Add clips, then trim, split, crop, rotate, slow down, speed up, adjust volume and fades, play clips backwards, add transitions, looks and effects, correct colour, layer videos picture-in-picture, remove a green screen, cut out a face, add stickers that follow a moving object, add photos, titles, automatic captions and music, and export an MP4 or WebM. Shows a preview, a settings panel and a timeline with filmstrips and waveforms on a neutral grey ground with vermilion accents. Also known as a movie maker, clip trimmer or video cutter.">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow:wght@500;600;700&family=Permanent+Marker&family=Playfair+Display&display=swap">
-<link rel="stylesheet" href="style.css">
+<link rel="stylesheet" href="style.css?v=7">
 </head>
 <body>
 <header>
@@ -89,6 +89,13 @@
     <p id="cinfo" class="note"></p>
     <div class="row end"><button type="button" id="cclose">Cancel</button><button type="button" id="cgo" class="main">Write captions</button></div>
   </div>
+  <div id="musicset" hidden>
+    <h2>Add music</h2>
+    <div id="moods" class="moods" role="group" aria-label="Mood"></div>
+    <div id="tracks"></div>
+    <p class="note">Music by Kevin MacLeod, <a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>, saved here as smaller files. Free to use if you credit it. You get the credit to copy after you export. His site, <a href="https://incompetech.com/music/royalty-free/music.html" target="_blank" rel="noopener">incompetech.com</a>, has over 1,400 more to download.</p>
+    <div class="row end"><button type="button" id="mclose">Cancel</button><button type="button" id="mown">Use my own music</button></div>
+  </div>
   <div id="stickset" hidden>
     <h2>Add a sticker</h2>
     <div class="row"><button type="button" id="sphoto" class="main">Cut something out of a photo</button><button type="button" id="sfile">Use my own sticker</button></div>
@@ -108,13 +115,14 @@
     <h2>Your video is ready</h2>
     <video id="xvideo" controls playsinline></video>
     <p id="xdone"></p>
+    <div id="xcredit" hidden><label>Music credit, to paste where you share the video<textarea id="xcredits" rows="3" readonly></textarea></label><div class="row"><button type="button" id="xcopy">Copy the credit</button></div><p id="xcopied" class="note" role="status"></p></div>
     <div class="row end"><button type="button" id="xback">Back to editing</button><button type="button" id="xsave" class="main">Save video</button></div>
   </div>
 </dialog>
 
 <script src="mediabunny.js"></script>
-<script src="tracker.js"></script>
-<script src="engine.js"></script>
-<script src="app.js"></script>
+<script src="tracker.js?v=7"></script>
+<script src="engine.js?v=7"></script>
+<script src="app.js?v=7"></script>
 </body>
 </html>
