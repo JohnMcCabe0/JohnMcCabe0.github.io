@@ -34,10 +34,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 340px;min-height:0}
 #over{position:absolute;inset:0;overflow:visible}
 #empty{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center;background:var(--stage)}#empty h2{font-size:34px}#empty p{max-width:44ch}#empty button{margin:4px}
 
-#panel{background:var(--panel);border-left:1px solid var(--line);overflow:auto;padding:14px 16px 24px;display:grid;gap:14px;align-content:start;grid-auto-rows:max-content}
+#panel,#ppanel{background:var(--panel);border-left:1px solid var(--line);overflow:auto;padding:14px 16px 24px;display:grid;gap:14px;align-content:start;grid-auto-rows:max-content}
 .tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:4px;position:sticky;top:-14px;z-index:2;margin:-4px -16px;padding:4px 12px 8px;background:var(--panel)}.tabs button{padding:0;font-size:15px}
-#panel label,dialog label{display:grid;gap:3px;color:var(--soft);font-size:15px}
-#panel label>input:not([type=range]),#panel select,#panel textarea,dialog input,dialog select{color:var(--ink);font-size:16px}
+#panel label,#ppanel label,dialog label{display:grid;gap:3px;color:var(--soft);font-size:15px}
+#panel label>input:not([type=range]),#panel select,#panel textarea,#ppanel label>input:not([type=range]),#ppanel select,#ppanel textarea,dialog input,dialog select{color:var(--ink);font-size:16px}
 .head{display:flex;justify-content:space-between;gap:10px}.head output{color:var(--ink);font-weight:700;font-variant-numeric:tabular-nums}
 #panel label.check{display:flex;align-items:center;gap:10px;color:var(--ink);min-height:36px;font-size:16px}dialog label.check{display:flex;align-items:center;gap:10px;color:var(--ink);font-size:16px}dialog input[type=checkbox]{min-height:0}
 .row{display:flex;flex-wrap:wrap;gap:6px}.row>button{flex:1 1 auto;padding:0 10px}.end{justify-content:flex-end}.end>button{flex:0 0 auto}
@@ -100,10 +100,28 @@ progress{width:100%;height:12px;accent-color:var(--hot)}
 #toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);max-width:min(560px,calc(100vw - 32px));width:max-content;padding:12px 18px;border-radius:8px;background:var(--ink);color:var(--bg);z-index:20;visibility:hidden;pointer-events:none;white-space:pre-line}#toast.show{visibility:visible}
 #drop{position:fixed;inset:12px;z-index:30;display:grid;place-items:center;border:4px dashed #fff;border-radius:16px;background:rgb(210 58 32/.88);color:#fff;font-size:40px;font-weight:700;pointer-events:none}
 
+.long{white-space:pre}header button,.phead button{flex:none;gap:0}#pback{gap:7px}
+/* The photo editor covers the video editor */
+body.photo>:not(#pe,#toast,#drop,dialog){visibility:hidden}
+#pe{position:fixed;inset:0;z-index:10;display:grid;grid-template:auto minmax(0,1fr) auto/minmax(0,1fr) 340px;background:var(--bg)}
+.phead{grid-column:1/-1;display:flex;align-items:center;gap:8px;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+#pstage{position:relative;display:flex;overflow:auto;background:var(--stage);touch-action:none;overscroll-behavior:contain}
+#pframe{position:relative;margin:auto;flex:none;box-shadow:0 2px 14px rgb(0 0 0/.35);background:repeating-conic-gradient(#d9d9d9 0 25%,#fff 0 50%) 0 0/20px 20px}
+#pview{display:block;width:100%;height:100%}#pover{position:absolute;inset:0;touch-action:none}#pover.brush{cursor:crosshair}#pstage.hand,#pstage.hand *{cursor:grab}
+#pink{position:absolute;inset:0;width:100%;height:100%;overflow:hidden;pointer-events:none;stroke-width:0}
+#ptip{position:absolute;border:2px solid #fff;outline:1px solid #1d1c1a;border-radius:50%;transform:translate(-50%,-50%);pointer-events:none}
+#pempty{position:absolute;inset:0;display:grid;place-content:center;justify-items:center;gap:12px;padding:24px;text-align:center}#pempty h2{font-size:34px}#pempty p{max-width:46ch}#pempty button{margin:4px}
+#pbar{display:flex;align-items:center;gap:8px;padding:8px 16px;background:var(--panel);border-top:1px solid var(--line)}#pbar input{width:140px}#ppct{min-width:3.4em;text-align:right;font-variant-numeric:tabular-nums}
+#ppanel{grid-column:2;grid-row:2/4}#ppanel .pickgrid.small{grid-template-columns:repeat(8,minmax(0,1fr))}#pbefore{user-select:none;-webkit-user-select:none;touch-action:none}
+body.photo #toast{bottom:76px}
+@media(max-width:980px){#pe{grid-template-columns:minmax(0,1fr) 290px}}
+@media(max-width:640px){#pe{grid-template:auto minmax(0,1fr) auto minmax(0,42%)/minmax(0,1fr)}#ppanel{grid-column:1;grid-row:4;border:0;border-top:1px solid var(--line)}.phead{padding:6px 12px;gap:6px}.phead button:not(.icon){padding:0 11px}#pbar{padding:6px 12px}#pbar input{width:84px}#pempty h2{font-size:26px}body.photo #toast{bottom:auto}}
+
 @media(max-width:980px){main{grid-template-columns:minmax(0,1fr) 290px}.tabs button{font-size:13px}nav{grid-template-columns:1fr auto}.tools{grid-column:1/-1;grid-row:2;justify-content:flex-start;margin-inline:-6px}}
 @media(max-width:640px){
   body{grid-template:auto 32vh auto auto minmax(0,1fr)/minmax(0,1fr)}
   main{display:contents}#stage{grid-row:2}nav{grid-row:3}#tl{grid-row:4;height:194px}#toast{bottom:auto;top:66px}#panel{grid-row:5;border:0;border-top:1px solid var(--line)}
   header{padding:6px 12px;gap:6px}h1{font-size:17px}header button:not(.icon){padding:0 11px}nav{padding:6px 12px}.zoom input{width:84px}#clock{font-size:18px}
   claude-people{display:none}.tabs button{font-size:14px}#empty h2{font-size:26px}#empty{padding:12px;gap:6px}}
-@media(max-width:480px){.pickgrid{grid-template-columns:repeat(4,minmax(0,1fr))}.pickgrid.small{grid-template-columns:repeat(8,minmax(0,1fr))}h1{display:none}}
+@media(max-width:480px){.pickgrid{grid-template-columns:repeat(4,minmax(0,1fr))}.pickgrid.small{grid-template-columns:repeat(8,minmax(0,1fr))}h1{display:none}.long{display:none}.cap::first-letter{text-transform:uppercase}.cap{display:inline-block}#pback{width:44px;padding:0!important}header,.phead{padding-inline:8px!important;gap:4px!important}header button:not(.icon),.phead button:not(.icon){padding:0 9px!important}}
+@media(max-width:380px){.phead .icon,header .icon,#pback{width:36px}}

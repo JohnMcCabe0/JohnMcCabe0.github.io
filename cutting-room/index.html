@@ -4,10 +4,10 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Cutting room</title>
-<meta name="claude:search" content="A video editor that runs in the browser. Add clips, then trim, split, crop, rotate, slow down, speed up, adjust volume and fades, play clips backwards, add transitions, looks and effects, correct colour, layer videos picture-in-picture, remove a green screen, cut out a face, add stickers that follow a moving object, add photos, titles, automatic captions and music, and export an MP4 or WebM. Shows a preview, a settings panel and a timeline with filmstrips and waveforms on a neutral grey ground with vermilion accents. Also known as a movie maker, clip trimmer or video cutter.">
+<meta name="claude:search" content="A video and photo editor that runs in the browser. Add clips, then trim, split, crop, rotate, slow down, speed up, adjust volume and fades, play clips backwards, add transitions, looks and effects, correct colour, layer videos picture-in-picture, remove a green screen, cut out a face, add stickers that follow a moving object, edit photos (crop, retouch, adjust, draw, remove the background), add titles, automatic captions and music, and export an MP4 or WebM. Shows a preview, a settings panel and a timeline with filmstrips and waveforms on a neutral grey ground with vermilion accents. Also known as a movie maker, clip trimmer or video cutter.">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow:wght@500;600;700&family=Permanent+Marker&family=Playfair+Display&display=swap">
-<link rel="stylesheet" href="style.css?v=7">
+<link rel="stylesheet" href="style.css?v=8">
 </head>
 <body>
 <header>
@@ -16,7 +16,8 @@
   <button id="redo" class="icon" aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="m15 7 5 5-5 5M20 12H10a5 5 0 0 0 0 10h2"/></svg></button>
   <span class="gap"></span>
   <claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share>
-  <button id="add">Add media</button>
+  <button id="photo" title="Open the photo editor"><span class="long">Edit a </span><span class="cap">photo</span></button>
+  <button id="add">Add<span class="long"> media</span></button>
   <button id="export" class="main">Export</button>
   <input id="file" type="file" accept="video/*,audio/*,image/*,.mkv,.mov,.m4a" multiple hidden>
 </header>
@@ -59,6 +60,32 @@
 
 <section id="tl" aria-label="Timeline" tabindex="0">
   <div id="inner"><canvas id="lanes"></canvas><div id="items"></div><div id="recbar" hidden></div><div id="head"></div></div>
+</section>
+
+<section id="pe" aria-label="Photo editor" hidden>
+  <div class="phead">
+    <button id="pback" title="Back to the video" aria-label="Back to the video"><svg viewBox="0 0 24 24"><path d="m14 5-7 7 7 7"/></svg><span class="long">Video</span></button>
+    <button id="pundo" class="icon" aria-label="Undo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h10a5 5 0 0 1 0 10h-2"/></svg></button>
+    <button id="predo" class="icon" aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="m15 7 5 5-5 5M20 12H10a5 5 0 0 0 0 10h2"/></svg></button>
+    <span class="gap"></span>
+    <button id="popen" title="Open another photo (Ctrl+O)">Open</button>
+    <button id="puse">Use in video</button>
+    <button id="psave" class="main" title="Save to this device (Ctrl+S)">Save</button>
+    <input id="pfile" type="file" accept="image/*" hidden>
+  </div>
+  <div id="pstage">
+    <div id="pframe"><canvas id="pview" width="16" height="16"></canvas><div id="pover"></div></div>
+    <div id="pempty">
+      <h2>Open a photo to edit</h2>
+      <p>Choose one, drop it here or paste it. It stays on this device and the original file isn’t changed.</p>
+      <p><button id="popen2" class="main">Choose a photo</button> <button id="pframe2">Use this frame of the video</button></p>
+    </div>
+  </div>
+  <div id="pbar">
+    <button id="pbefore" aria-pressed="false" title="Hold to see the original">Hold for original</button><span class="gap"></span>
+    <button id="pfit" title="Show the whole photo (0)">Fit</button><input id="pzoom" type="range" min="0" max="4" step="0.01" value="0" aria-label="Zoom"><output id="ppct"></output>
+  </div>
+  <aside id="ppanel" aria-label="Photo settings"></aside>
 </section>
 
 <div id="toast" role="status"></div>
@@ -120,9 +147,35 @@
   </div>
 </dialog>
 
+<dialog id="pdlg" aria-label="Photo">
+  <form id="psaveset" method="dialog">
+    <h2>Save photo</h2>
+    <label>File name<input id="pname" type="text" autocomplete="off"></label>
+    <div class="two">
+      <label>Format<select id="pformat"><option value="jpg">JPEG, opens anywhere</option><option value="png">PNG, keeps see-through parts</option><option value="webp">WebP, for the web</option></select></label>
+      <label>Size<select id="psize"></select></label>
+    </div>
+    <label id="pqrow"><span class="head">Quality<output id="po-pq">90</output></span><input id="pquality" type="range" min="40" max="100" value="90"></label>
+    <p id="pinfo" class="note"></p>
+    <div class="row end"><button type="button" id="pcancel">Cancel</button><button id="pgo" class="main">Save photo</button></div>
+  </form>
+  <div id="pwork" hidden>
+    <h2>Cutting out the person</h2>
+    <progress id="pbarw" max="1" value="0"></progress>
+    <p id="pstat" role="status"></p>
+    <div class="row end"><button type="button" id="pstop">Stop</button></div>
+  </div>
+  <div id="pask" hidden>
+    <h2>Put your changes in the video?</h2>
+    <p>You’ve edited this photo but the video still has the earlier version.</p>
+    <div class="row end"><button type="button" id="pstay">Keep editing</button><button type="button" id="pdrop">Leave it as it was</button><button type="button" id="pput" class="main">Put back in video</button></div>
+  </div>
+</dialog>
+
 <script src="mediabunny.js"></script>
-<script src="tracker.js?v=7"></script>
-<script src="engine.js?v=7"></script>
-<script src="app.js?v=7"></script>
+<script src="tracker.js?v=8"></script>
+<script src="engine.js?v=8"></script>
+<script src="photo.js?v=8"></script>
+<script src="app.js?v=8"></script>
 </body>
 </html>

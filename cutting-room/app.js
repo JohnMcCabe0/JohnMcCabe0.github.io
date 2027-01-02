@@ -60,7 +60,7 @@ async function addSource(id, file, sample) {
   (async () => { if (src.v) await E.makeThumbs(src, redraw, alive); if (src.a) await E.makePeaks(src, redraw, alive); })().catch(e => console.warn('Timeline pictures:', e));
   return src;
 }
-async function importFiles(files, onTop) {
+async function importFiles(files, onTop, photo) {
   files = [...files]; if (!files.length) return;
   pause(); toast(files.length > 1 ? `Opening ${files.length} files…` : `Opening ${files[0].name}…`, 60000);
   const bad = []; let added = 0, last = null;
@@ -81,7 +81,7 @@ async function importFiles(files, onTop) {
         last = { id: uid(), src: id, start: room, in: 0, out: Math.min(src.dur, total() - room), vol: 1, mute: false, fi: 0, fo: 1, ...(onTop?.lib ? { lib: onTop.lib, vol: .6, fo: Math.min(2, total() - room) } : {}) };
         S.audio.push(last); sel = { type: 'audio', id: last.id };
       }
-      added++; dbDo('files', 'readwrite', s => s.put(f, id));
+      if (photo) last.photo = photo; added++; dbDo('files', 'readwrite', s => s.put(f, id));
     } catch (e) { bad.push(`${f.name}: ${e.message || e}`); }
   }
   if (added) { fitted = true; commit(); seek(sel.type === 'clips' ? E.starts(S)[S.clips.indexOf(last)] : T); }
@@ -106,7 +106,9 @@ async function loadSample() {
     refresh(); seek(1.4); toast('Sample clips. Add your own video to replace them.', 5000);
   } catch (e) { console.warn(e); $('toast').classList.remove('show'); refresh(); }
 }
-async function boot() {
+async function boot() { await openProject(); PhotoEditor.tidy(editedPhotos()); }
+const editedPhotos = () => [...S.clips, ...S.overlays].map(c => c.photo).filter(Boolean);
+async function openProject() {
   const saved = await dbDo('state', 'readonly', s => s.get('project'));
   if (saved) try {
     const P = JSON.parse(saved), ids = filesIn(P);
@@ -115,7 +117,7 @@ async function boot() {
       for (const id of pathsIn(P)) { const p = await dbDo('files', 'readonly', s => s.get(id)); if (p) E.paths.set(id, p); ids.add(id); }
       S = E.tidy(P); hist = [JSON.stringify(S)]; refresh(); seek(0); toast('Picked up where you left off', 2500);
       const keys = await dbDo('files', 'readonly', s => s.getAllKeys());
-      for (const k of keys || []) if (!ids.has(k)) dbDo('files', 'readwrite', s => s.delete(k));
+      for (const k of keys || []) if (!ids.has(k) && !String(k).startsWith('p-')) dbDo('files', 'readwrite', s => s.delete(k));
       return;
     }
   } catch (e) { console.warn('Could not restore:', e); sources.clear(); }
@@ -513,6 +515,21 @@ function trimBy(type, x, o, h, d, i, st) {
 
 // ---------- actions ----------
 
+// The frame under the playhead, at full size.
+async function frameFile() {
+    if (!S.clips.length) return null; pause(); await new Promise(r => setTimeout(r, 120));
+    const [w, h] = E.outputSize(S, sources), cv = Object.assign(document.createElement('canvas'), { width: w, height: h }), a = at(T);
+    const layer = (p, c, start) => ({ c, local: T - start, img: shows(p, c), iw: sources.get(c.src).w, ih: sources.get(c.src).h });
+    await E.loadFonts(S); E.drawFrame(cv.getContext('2d'), w, h, S, T, [layer(P[cur], a.c, a.start), ...(a.n ? [layer(P[1 - cur], a.n, a.nstart)] : [])], a.n && { type: a.n.tr.type, p: (T - a.nstart) / E.trLen(S, a.i + 1) }, topsAt(T).map(o => layer(topPlayer(o), o, o.start)));
+    return new File([await new Promise(ok => cv.toBlob(ok, 'image/png'))], `Frame ${fmt(T).replace(/[:.]/g, '-')}.png`, { type: 'image/png' });
+}
+// A picture back from the photo editor: into the clip it came from, or as a new one.
+async function takePhoto(file, photo, at, clear) {
+  const c = at && S[at.type].find(c => c.id === at.id); if (!c) return importFiles([file], clear && S.clips.length ? 'sticker' : false, photo);
+  const was = sources.get(c.src), id = uid(), now = await addSource(id, file, was.sample); dbDo('files', 'readwrite', s => s.put(file, id));
+  if (Math.abs(was.w / was.h / (now.w / now.h) - 1) > .01) { c.crop = { ...E.CLIP.crop }; c.cut = null; } if (isTop(c) && now.clear && !was.clear) Object.assign(c, { shape: 'free', shadow: false });
+  c.src = id; c.photo = photo; sel = { type: at.type, id: c.id }; commit(); seek(within(c) ? T : startOf(c)); toast('Put back in the video. Undo brings the old one back.', 3000);
+}
 const ACT = {
   split() {
     pause(); const x = item();
@@ -555,13 +572,8 @@ const ACT = {
   addmusic() { pause(); show('musicset'); $('dlg').showModal(); library(); }, add() { pick('video/*,audio/*,image/*,.mkv,.mov,.m4a'); }, add2() { ACT.add(); }, sample: loadSample,
   voice() { pause(); rec ? closeMic() : openMic(); refresh(); },
   undo: () => travel(-1), redo: () => travel(1), play: () => rec?.count ? micClick('stop') : playing || rec?.on ? pause() : play(), export: openExport,
-  async saveframe() {
-    if (!S.clips.length) return; pause(); await new Promise(r => setTimeout(r, 120));
-    const [w, h] = E.outputSize(S, sources), cv = Object.assign(document.createElement('canvas'), { width: w, height: h }), a = at(T);
-    const layer = (p, c, start) => ({ c, local: T - start, img: shows(p, c), iw: sources.get(c.src).w, ih: sources.get(c.src).h });
-    await E.loadFonts(S); E.drawFrame(cv.getContext('2d'), w, h, S, T, [layer(P[cur], a.c, a.start), ...(a.n ? [layer(P[1 - cur], a.n, a.nstart)] : [])], a.n && { type: a.n.tr.type, p: (T - a.nstart) / E.trLen(S, a.i + 1) }, topsAt(T).map(o => layer(topPlayer(o), o, o.start)));
-    cv.toBlob(b => saveFile(`Frame ${fmt(T).replace(/[:.]/g, '-')}.png`, b), 'image/png');
-  },
+  async saveframe() { const f = await frameFile(); if (f) saveFile(f.name, f); },
+  photo() { pause(); PhotoEditor.open(); },
 };
 for (const k of Object.keys(ACT)) $(k)?.addEventListener('click', () => ACT[k]());
 let pickTop = false;
@@ -638,7 +650,7 @@ function panel() {
   if (!S.clips.length) h = '<p class="name">Nothing to edit yet</p><p class="note">Settings for the clip you select appear here.</p>';
   else if (rec) h = micPanel();
   else if (!x) h = `<p class="name">Whole video</p>${frameTab()}<p class="note">Select a clip, some text or music on the timeline to change it.</p>`;
-  else if (sel.type !== 'audio' && sel.type !== 'texts') h = `<p class="name">${esc(sources.get(x.src).name)}</p><div class="tabs" role="tablist">${tabsFor(x).map(t => `<button role="tab" id="tab-${t}" data-tab="${t}" aria-selected="${t === tab}">${t}</button>`).join('')}</div>${TABS[tab](x)}`;
+  else if (sel.type !== 'audio' && sel.type !== 'texts') h = `<p class="name">${esc(sources.get(x.src).name)}</p>${still(x) ? '<div class="row"><button data-do="photo">Edit this photo</button></div>' : ''}<div class="tabs" role="tablist">${tabsFor(x).map(t => `<button role="tab" id="tab-${t}" data-tab="${t}" aria-selected="${t === tab}">${t}</button>`).join('')}</div>${TABS[tab](x)}`;
   else if (sel.type === 'audio') h = `<p class="name">${esc(sources.get(x.src).name)}</p>${sound(x)}${inout(x)}<p class="note">Drag it along the timeline to change when it starts. Sound past the end of the last clip is left out.</p>${x.lib ? `<p class="note">By Kevin MacLeod. It’s free to use as long as you credit it where you share the video.</p><div class="row"><button data-credit>Copy the credit</button></div>` : ''}${x.voice ? '<div class="row"><button data-mic="again">Record this again</button></div>' : ''}`;
   else h = `<p class="name">${x.cl ? 'Caption' : 'Text'}</p><label>Words<textarea id="f-text" data-k="text" rows="2">${esc(x.text)}</textarea></label>${range('size', 'Size', 2, 60, .5, x.size, Math.round(x.size))}
     <div class="two">${choose('font', 'Typeface', [['Barlow', 'Barlow'], ['Anton', 'Anton'], ['Playfair Display', 'Playfair'], ['Permanent Marker', 'Marker']], x.font)}${choose('style', 'Style', [['plain', 'Plain'], ['shadow', 'Shadow'], ['outline', 'Outline'], ['box', 'Box']], x.style)}</div>
@@ -720,6 +732,7 @@ $('panel').addEventListener('click', e => {
   if ('credit' in d) return copyText(credit(item().lib), null, toast);
   if (d.tab) { pause(); tab = d.tab; select(sel.type, sel.id); return; }
   pause();
+  if (d.do === 'photo') return PhotoEditor.open({ edit: c.photo, file: sources.get(c.src).file, target: { type: sel.type, id: c.id } });
   if (d.do === 'reverse') return reverseClip(c);
   if (d.do === 'pick') { picking = !picking; $('stage').classList.toggle('picking', picking); return panel(); }
   if (d.do === 'lasso') { lasso = !lasso; panel(); return seek(T); }
@@ -807,7 +820,7 @@ function refresh() {
 // ---------- keyboard, drop ----------
 
 window.addEventListener('keydown', e => {
-  if ($('dlg').open) return; const t = e.target, typing = t.matches?.('textarea,select,input:not([type=range]):not([type=checkbox])'), mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
+  if ($('dlg').open || PhotoEditor.isOpen()) return; const t = e.target, typing = t.matches?.('textarea,select,input:not([type=range]):not([type=checkbox])'), mod = e.ctrlKey || e.metaKey, k = e.key.toLowerCase();
   if (typing) { if (e.key === 'Escape') t.blur(); return; }
   const fr = 1 / 30, step = d => { const was = T; pause(); seek(was + d); };
   const run = mod ? { z: () => e.shiftKey ? ACT.redo() : ACT.undo(), y: ACT.redo, d: ACT.dup }[k]
@@ -820,7 +833,7 @@ let depth = 0; const hasFiles = e => [...(e.dataTransfer?.types || [])].includes
 window.addEventListener('dragenter', e => { if (hasFiles(e)) { depth++; $('drop').hidden = false; } });
 window.addEventListener('dragleave', e => { if (hasFiles(e) && --depth <= 0) { depth = 0; $('drop').hidden = true; } });
 window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
-window.addEventListener('drop', e => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; $('drop').hidden = true; importFiles(e.dataTransfer.files); });
+window.addEventListener('drop', e => { if (!hasFiles(e)) return; e.preventDefault(); depth = 0; $('drop').hidden = true; PhotoEditor.isOpen() ? PhotoEditor.drop(e.dataTransfer.files) : importFiles(e.dataTransfer.files); });
 
 // ---------- stickers ----------
 
@@ -870,7 +883,7 @@ let tracks = null, mood = 'All', trial = null;
 async function library() {
   if (!tracks) {
     $('tracks').innerHTML = '<p class="note">Loading the music…</p>';
-    try { const r = await fetch('music/list.json?v=7'); if (!r.ok) throw new Error(r.status); tracks = await r.json(); } catch (e) { console.warn(e); $('tracks').innerHTML = '<p class="note">The music list couldn’t be loaded. You can still use your own music.</p>'; return; }
+    try { const r = await fetch('music/list.json?v=8'); if (!r.ok) throw new Error(r.status); tracks = await r.json(); } catch (e) { console.warn(e); $('tracks').innerHTML = '<p class="note">The music list couldn’t be loaded. You can still use your own music.</p>'; return; }
   }
   $('moods').innerHTML = ['All', ...new Set(tracks.map(t => t.mood))].map(m => `<button type="button" data-mood="${m}" aria-pressed="${m === mood}">${m}</button>`).join('');
   $('tracks').innerHTML = tracks.map((t, i) => mood !== 'All' && t.mood !== mood ? '' : `<div class="track"><button type="button" class="icon" data-try="${i}" aria-label="Listen to ${esc(t.title)}">${PLAY}</button><div><b>${esc(t.title)}</b><p class="note">${fmt(t.dur, false)}, ${esc(t.feel.join(', ').toLowerCase())}</p></div><button type="button" data-use="${i}" aria-label="Add ${esc(t.title)}">Add</button></div>`).join('');
@@ -906,7 +919,7 @@ async function openMic() {
     if (!navigator.mediaDevices?.getUserMedia) throw Object.assign(new Error(), { name: 'Missing' });
     const c = micOpts.clean, stream = await navigator.mediaDevices.getUserMedia({ audio: { ...(micOpts.device ? { deviceId: { exact: micOpts.device } } : {}), noiseSuppression: c, echoCancellation: c, autoGainControl: c, channelCount: { ideal: 1 } } });
     if (rec !== me) return stream.getTracks().forEach(t => t.stop());
-    me.stream = stream; await ac.resume(); if (!ac.hasTake) { await ac.audioWorklet.addModule('recorder-worklet.js?v=7'); ac.hasTake = true; } if (rec !== me) return stream.getTracks().forEach(t => t.stop());
+    me.stream = stream; await ac.resume(); if (!ac.hasTake) { await ac.audioWorklet.addModule('recorder-worklet.js?v=8'); ac.hasTake = true; } if (rec !== me) return stream.getTracks().forEach(t => t.stop());
     me.input = ac.createMediaStreamSource(stream); me.node = new AudioWorkletNode(ac, 'take', { numberOfOutputs: 1 }); me.input.connect(me.node); const mute = me.mute = ac.createGain(); mute.gain.value = 0; me.node.connect(mute).connect(ac.destination);
     me.node.port.onmessage = ({ data }) => { if (rec !== me) return; let p = 0; for (const v of data.d) p = Math.max(p, Math.abs(v)); me.peak = Math.max(p, me.peak * .82); if (p > .02) me.heard = true; if (me.on || me.count || me.tail) { const q = new Int16Array(data.d.length); for (let i = 0; i < q.length; i++) q[i] = clamp(data.d[i], -1, 1) * 32767; me.blocks.push({ t: data.t, q }); } };
     stream.getAudioTracks()[0].addEventListener('ended', () => { if (rec === me) { if (me.on) pause(); else closeMic(); toast('The microphone was disconnected.'); refresh(); } });
@@ -1105,6 +1118,7 @@ async function saveFile(filename, data) {
 new ResizeObserver(() => { fitStage(); timeline(); }).observe($('stage'));
 new MutationObserver(drawLanes).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 document.fonts?.addEventListener?.('loadingdone', drawLanes);
-window.editor = { get S() { return S; }, get T() { return T; }, sources, seek, play, pause }; // handy in the console
+window.editor = { get S() { return S; }, get T() { return T; }, sources, seek, play, pause,
+  kit: { toast, saveFile, mb, dbDo, esc, drag, boxed, OBJECTS, EMOJI, svgOf, takePhoto, frameFile } }; // handy in the console
 refresh(); boot();
 }

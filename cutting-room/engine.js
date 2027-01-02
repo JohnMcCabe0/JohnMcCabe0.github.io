@@ -69,7 +69,7 @@ const Engine = (() => {
   const VERT = 'attribute vec2 a;varying vec2 v;uniform float flip;void main(){v=vec2(a.x,mix(a.y,1.-a.y,flip));gl_Position=vec4(a*2.-1.,0.,1.);}';
   const GAUSS = `precision highp float;varying vec2 v;uniform sampler2D t;uniform vec2 d;
     void main(){vec3 c=vec3(0.);float w=0.;for(int i=-8;i<=8;i++){float k=exp(-float(i*i)/32.);c+=texture2D(t,v+d*float(i)).rgb*k;w+=k;}gl_FragColor=vec4(c/w,1.);}`;
-  const FINAL = `precision highp float;varying vec2 v;uniform sampler2D t,b,g;uniform float asp,tm,f[12];uniform vec4 k,la;uniform vec3 ls,lh,kc;uniform vec4 kp;
+  const FINAL = `precision highp float;varying vec2 v;uniform sampler2D t,b,g;uniform float asp,tm,f[12];uniform vec4 k,la;uniform vec3 ls,lh,kc,tn;uniform vec4 kp;
     float h(vec2 p){return fract(sin(dot(p,vec2(12.9898,78.233)))*43758.5453);}
     vec3 px(vec2 u){u=clamp(u,0.,1.);return f[0]>0.?texture2D(b,u).rgb:texture2D(t,u).rgb;}
     float lum(vec3 c){return dot(c,vec3(.2126,.7152,.0722));}
@@ -92,6 +92,8 @@ const Engine = (() => {
       if(f[10]>0.){vec2 e=d*1.4;float x=lum(px(u+vec2(e.x,0.)))-lum(px(u-vec2(e.x,0.))),y=lum(px(u+vec2(0.,e.y)))-lum(px(u-vec2(0.,e.y)));
         float L=mix(12.,4.,f[10]);c=mix(c,floor(c*L+.5)/L,min(1.,f[10]*2.));c*=1.-smoothstep(.08,.28,length(vec2(x,y)))*min(1.,f[10]*1.6);}
       c=pow(max(c,0.),vec3(exp2(-k.x*1.2)));                         // brightness, as a curve that keeps black and white
+      if(tn!=vec3(0.)){float l=clamp(lum(c),.0001,1.);          // highlights and shadows, leaving black and white where they are, then tint
+        c*=max(0.,l+tn.x*(tn.x<0.?1.6:.95)*l*l*(1.-l)+tn.y*(tn.y>0.?1.6:.95)*l*(1.-l)*(1.-l))/l;c*=vec3(1.+tn.z*.1,1.-tn.z*.1,1.+tn.z*.1);}
       c=(c-.5)*(k.y>0.?1.+k.y*1.2:1.+k.y*.8)+.5;                     // contrast
       c*=vec3(1.+k.w*.18,1.+k.w*.02,1.-k.w*.18);                     // warmth
       c=mix(vec3(lum(c)),c,k.z>0.?1.+k.z*1.4:1.+k.z);                // saturation
@@ -134,15 +136,18 @@ const Engine = (() => {
     for (const [from, to, dx, dy] of [[0, 1, step / W, 0], [1, 2, 0, step / H]]) { gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.t[to], 0); gl.bindTexture(gl.TEXTURE_2D, s.t[from]); gl.uniform2f(gauss.u('d'), dx, dy); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
     gl.bindFramebuffer(gl.FRAMEBUFFER, null); return s.t[2];
   }
-  const shaded = c => c.key?.on || c.bri || c.con || c.sat || c.warm || c.look !== 'none' || SHADER_FX.some(k => c.fx[k]);
-  // Runs colour, look and effects over a canvas. Returns the canvas holding the result.
-  function process(img, w, h, c, local) {
+  const shaded = c => c.key?.on || c.bri || c.con || c.sat || c.warm || c.hig || c.sha || c.tint || c.look !== 'none' || SHADER_FX.some(k => c.fx[k]);
+  // The longest side a picture can have here.
+  const maxSide = () => { const g = initGL()?.gl; return g ? Math.min(16384, g.getParameter(g.MAX_TEXTURE_SIZE), ...g.getParameter(g.MAX_VIEWPORT_DIMS)) : 8192; };
+  // Runs colour, look and effects over a canvas. Returns the canvas holding the result, or, given a
+  // context, draws the result into it a piece at a time, for pictures larger than WebGL can hold at once.
+  function process(img, w, h, c, local, into) {
     if (!initGL()) return img;
     const { gl, canvas, final } = G, f = SHADER_FX.map(k => (c.fx[k] || 0) / 100);
     gl.activeTexture(gl.TEXTURE0);
     try { upload(gl, G.tex, img); } catch { return img; }
     const blur = f[0] ? soften(0, img, w, h, .002 + f[0] ** 1.5 * .06) : G.blank, glow = f[1] ? soften(1, img, w, h, .035) : G.blank;
-    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+    const cw = into ? Math.min(w, 2048) : w, ch = into ? Math.min(h, 2048) : h; if (canvas.width !== cw || canvas.height !== ch) { canvas.width = cw; canvas.height = ch; }
     gl.viewport(0, 0, w, h); final.use();
     [G.tex, blur, glow].forEach((t, i) => { gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t); gl.uniform1i(final.u('tbg'[i]), i); });
     gl.activeTexture(gl.TEXTURE0);
@@ -152,7 +157,12 @@ const Engine = (() => {
     gl.uniform4f(final.u('la'), on ? L[1] : 1, on ? L[2] : 1, on ? L[3] : 0, on ? c.lookAmt / 100 : 0); gl.uniform3fv(final.u('ls'), on ? L[4] : [0, 0, 0]); gl.uniform3fv(final.u('lh'), on ? L[5] : [0, 0, 0]);
     const q = c.key?.on ? c.key : null, hex = i => q ? parseInt(q.color.slice(i, i + 2), 16) / 255 : 0;
     gl.uniform3f(final.u('kc'), hex(1), hex(3), hex(5)); gl.uniform4f(final.u('kp'), q ? 1 : 0, q ? .02 + q.tol / 100 * .42 : 0, q ? .01 + q.soft / 100 * .25 : 0, q ? q.spill / 100 : 0);
-    gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    gl.uniform3f(final.u('tn'), (c.hig || 0) / 100, (c.sha || 0) / 100, (c.tint || 0) / 100);
+    gl.clearColor(0, 0, 0, 0);
+    for (let y = 0; y < h; y += ch) for (let x = 0; x < w; x += cw) {
+      if (into) gl.viewport(-x, y + ch - h, w, h);
+      gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); into?.drawImage(canvas, x, y);
+    }
     return canvas;
   }
 
@@ -732,5 +742,5 @@ const Engine = (() => {
     return { path: Tracker.smooth([...back.reverse(), ...fwd]), end, start, t0 };
   }
 
-  return { CLIP, OVERLAY, paths, mapping, poseAt, placed, attach, track, overlayBox, EFFECTS, LOOKS, MOVES, TRANSITIONS, ANIMS, tidy, trLen, isImage, process, soundGain, reverse, breathe, SR, PEAKS, clamp, clipLen, total, starts, rotated, croppedSize, frameSize, outputSize, videoBitrate, drawFrame, layoutText, loadFonts, fadeAt, probe, makeThumbs, makePeaks, codecs, render, Mixer, stream };
+  return { CLIP, OVERLAY, paths, mapping, poseAt, placed, attach, track, overlayBox, EFFECTS, LOOKS, MOVES, TRANSITIONS, ANIMS, tidy, trLen, isImage, process, shaded, maxSide, cutout, drawText, soundGain, reverse, breathe, SR, PEAKS, clamp, clipLen, total, starts, rotated, croppedSize, frameSize, outputSize, videoBitrate, drawFrame, layoutText, loadFonts, fadeAt, probe, makeThumbs, makePeaks, codecs, render, Mixer, stream };
 })();
