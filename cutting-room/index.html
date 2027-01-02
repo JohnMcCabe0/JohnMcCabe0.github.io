@@ -1,0 +1,108 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Cutting room</title>
+<meta name="claude:search" content="A video editor that runs in the browser. Add clips, then trim, split, crop, rotate, slow down, speed up, adjust volume and fades, play clips backwards, add transitions, looks and effects, correct colour, add photos, titles, automatic captions and music, and export an MP4 or WebM. Shows a preview, a settings panel and a timeline with filmstrips and waveforms on a neutral grey ground with vermilion accents. Also known as a movie maker, clip trimmer or video cutter.">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Anton&family=Barlow:wght@500;600;700&family=Permanent+Marker&family=Playfair+Display&display=swap">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <h1>Cutting room</h1>
+  <button id="undo" class="icon" aria-label="Undo" title="Undo (Ctrl+Z)"><svg viewBox="0 0 24 24"><path d="M9 7 4 12l5 5M4 12h10a5 5 0 0 1 0 10h-2"/></svg></button>
+  <button id="redo" class="icon" aria-label="Redo" title="Redo (Ctrl+Shift+Z)"><svg viewBox="0 0 24 24"><path d="m15 7 5 5-5 5M20 12H10a5 5 0 0 0 0 10h2"/></svg></button>
+  <span class="gap"></span>
+  <claude-people></claude-people><claude-comment></claude-comment><claude-share></claude-share>
+  <button id="add">Add media</button>
+  <button id="export" class="main">Export</button>
+  <input id="file" type="file" accept="video/*,audio/*,image/*,.mkv,.mov,.m4a" multiple hidden>
+</header>
+
+<main>
+  <section id="stage" aria-label="Preview">
+    <div id="frame"><canvas id="view" width="1280" height="720"></canvas><div id="over"></div></div>
+    <div id="empty" hidden>
+      <h2>Add a video or photo to start</h2>
+      <p>Drop files here or choose them. They stay on this device and are never uploaded.</p>
+      <p><button id="add2" class="main">Choose files</button> <button id="sample">Use the sample clips</button></p>
+    </div>
+  </section>
+  <aside id="panel" aria-label="Settings"></aside>
+</main>
+
+<nav aria-label="Playback and editing">
+  <div class="play">
+    <button id="play" class="icon" aria-label="Play" title="Play or pause (Space)"><svg viewBox="0 0 24 24"><path class="fill" id="playicon" d="M7 4v16l13-8z"/></svg></button>
+    <output id="clock">0:00.00</output><span id="length"></span>
+  </div>
+  <div class="tools">
+    <button id="split" title="Split at the playhead (S)"><svg viewBox="0 0 24 24"><path d="M12 2v20M8 7 4 12l4 5M16 7l4 5-4 5"/></svg>Split</button>
+    <button id="dup" title="Duplicate (Ctrl+D)"><svg viewBox="0 0 24 24"><path d="M8 8h12v12H8zM16 4H4v12"/></svg>Duplicate</button>
+    <button id="del" title="Delete (Del)"><svg viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/></svg>Delete</button>
+    <button id="freeze" title="Freeze this frame (F)"><svg viewBox="0 0 24 24"><path d="M12 3v18M4.2 7.5l15.6 9M19.8 7.5l-15.6 9M9.5 4.5 12 7l2.5-2.5M9.5 19.5 12 17l2.5 2.5"/></svg>Freeze</button>
+    <button id="addtext" title="Add text at the playhead (T)"><svg viewBox="0 0 24 24"><path d="M5 7V4h14v3M12 4v16M9 20h6"/></svg>Text</button>
+    <button id="captions" title="Write captions from the speech (C)"><svg viewBox="0 0 24 24"><path d="M3 5h18v14H3zM7 11h4M14 11h3M7 15h7"/></svg>Captions</button>
+    <button id="addmusic" title="Add music or a voice-over"><svg viewBox="0 0 24 24"><path d="M9 18V5l11-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="17.5" cy="16" r="2.5"/></svg>Music</button>
+    <button id="saveframe" title="Save this frame as a picture"><svg viewBox="0 0 24 24"><path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/></svg>Save frame</button>
+  </div>
+  <div class="zoom">
+    <button id="fit" title="Show the whole timeline">Fit</button>
+    <input id="zoom" type="range" min="0" max="100" value="0" aria-label="Timeline zoom">
+  </div>
+</nav>
+
+<section id="tl" aria-label="Timeline" tabindex="0">
+  <div id="inner"><canvas id="lanes"></canvas><div id="items"></div><div id="head"></div></div>
+</section>
+
+<div id="toast" role="status"></div>
+<div id="drop" hidden>Drop to add</div>
+
+<dialog id="dlg" aria-labelledby="dlgtitle">
+  <form id="setup" method="dialog">
+    <h2 id="dlgtitle">Export video</h2>
+    <label>File name<input id="xname" type="text" value="My video" autocomplete="off"></label>
+    <div class="two">
+      <label>Format<select id="xformat"><option value="mp4">MP4, plays anywhere</option><option value="webm">WebM, for the web</option></select></label>
+      <label>Size<select id="xsize"></select></label>
+      <label>Frame rate<select id="xfps"></select></label>
+      <label>Quality<select id="xq"><option value="small">Smaller file</option><option value="standard" selected>Standard</option><option value="high">High</option></select></label>
+    </div>
+    <p id="xinfo"></p>
+    <div class="row end"><button type="button" id="xclose">Cancel</button><button type="button" id="xgo" class="main">Export</button></div>
+  </form>
+  <div id="capset" hidden>
+    <h2>Write captions</h2>
+    <div class="two">
+      <label>Listen to<select id="cfrom"><option value="clips">The video clips</option><option value="audio">Music and voice-over</option><option value="all">Everything</option></select></label>
+      <label>Language<select id="clang"><option value="auto">Work it out</option><option value="english" selected>English</option><option value="french">French</option><option value="german">German</option><option value="spanish">Spanish</option><option value="italian">Italian</option><option value="portuguese">Portuguese</option><option value="dutch">Dutch</option><option value="polish">Polish</option><option value="ukrainian">Ukrainian</option><option value="arabic">Arabic</option><option value="hindi">Hindi</option><option value="chinese">Chinese</option><option value="japanese">Japanese</option></select></label>
+      <label>Length of each caption<select id="clen"><option value="18">Short, a few words</option><option value="40" selected>One line</option><option value="76">Two lines</option></select></label>
+      <label>Accuracy<select id="cmodel"><option value="tiny">Quicker</option><option value="base" selected>Better, slower</option></select></label>
+    </div>
+    <label class="check"><input id="cenglish" type="checkbox">Translate into English</label>
+    <p id="cinfo" class="note"></p>
+    <div class="row end"><button type="button" id="cclose">Cancel</button><button type="button" id="cgo" class="main">Write captions</button></div>
+  </div>
+  <div id="working" hidden>
+    <h2 id="xtitle">Exporting</h2>
+    <canvas id="xview" width="480" height="270"></canvas>
+    <progress id="xbar" max="1" value="0"></progress>
+    <p id="xstat">Starting</p>
+    <div class="row end"><button type="button" id="xstop">Stop</button></div>
+  </div>
+  <div id="done" hidden>
+    <h2>Your video is ready</h2>
+    <video id="xvideo" controls playsinline></video>
+    <p id="xdone"></p>
+    <div class="row end"><button type="button" id="xback">Back to editing</button><button type="button" id="xsave" class="main">Save video</button></div>
+  </div>
+</dialog>
+
+<script src="mediabunny.js"></script>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
